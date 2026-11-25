@@ -47,6 +47,21 @@ struct Theme {
     Color kindProgram;
     Color kindFile;
 
+    // Text editing (TextEdit): the caret's line, the line numbers, and the
+    // syntax colours (plain text is `text`).
+    Color lineHighlight;
+    Color lineNumber;
+    Color lineNumberCurrent;
+    Color syntaxKeyword;    // if, return, def, ...
+    Color syntaxType;       // int, char, bool, class names
+    Color syntaxString;     // "...", '...'
+    Color syntaxNumber;     // 42, 0x1f, 3.5
+    Color syntaxComment;    // // ..., /* */, # ...
+    Color syntaxPreproc;    // #include, #define; Markdown headings
+    Color syntaxFunction;   // a name called: name(
+    Color findMatch;        // other matches of the search
+    Color scrim;            // over the window behind a dialog sheet
+
     // Sizes, in pixels.
     int padding;            // inside controls
     int spacing;            // between related controls

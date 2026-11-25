@@ -98,6 +98,13 @@ public:
     void set_default_button(Button* button) { defaultButton_ = button; }
     void set_cancel_button(Button* button) { cancelButton_ = button; }
     Button* default_button() const { return defaultButton_; }
+    Button* cancel_button() const { return cancelButton_; }
+    // A modal part of the window (a dialog sheet, ui/dialogs.hpp): while set,
+    // Tab moves only among its controls and keys it leaves skip on_key_down
+    // and on_char (the app's shortcuts) and go to the defaults (Enter,
+    // Escape). Null ends it.
+    void set_modal(Control* control);
+    Control* modal() const { return modal_; }
     // Mouse events go to `control` until release, wherever the pointer is.
     void capture_mouse(Control* control) { capture_ = control; }
     Control* mouse_capture() const { return capture_; }
@@ -170,6 +177,7 @@ private:
     Control* focus_ = nullptr;
     Control* capture_ = nullptr;
     Control* hover_ = nullptr;
+    Control* modal_ = nullptr;
     Button* defaultButton_ = nullptr;
     Button* cancelButton_ = nullptr;
     int width_ = 0;

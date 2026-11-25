@@ -3460,6 +3460,7 @@ struct pthread_start_context {
     void* (*start)(void*);
     void* arg;
     volatile std::uint64_t handle;
+    int ready;
 };
 
 struct pthread_record {
@@ -3482,7 +3483,33 @@ static int __main_cancel_type = PTHREAD_CANCEL_DEFERRED;
 static void* __main_specific[PTHREAD_KEYS_MAX] = {};
 
 static std::uint64_t current_kernel_thread() {
-    return std::getpid();
+    return std::gettid();
+}
+
+// How the waits below sleep. pthread_cancel only sets a flag, so cancellable
+// waits look up every so often.
+static constexpr std::uint64_t kWaitSliceNs = 50'000'000;
+static constexpr std::uint64_t kWakeAll = ~0ULL;
+
+static bool instant_timespec_reached(const struct timespec* abstime);
+
+// Sleeps while *word == expected: for a slice at most, and not past abstime.
+static void wait_slice(const volatile int* word, int expected, const struct timespec* abstime = nullptr) {
+    std::uint64_t ns = kWaitSliceNs;
+    if (abstime != nullptr) {
+        struct timespec now {};
+        if (clock_gettime(CLOCK_REALTIME, &now) == 0) {
+            const long long left = (static_cast<long long>(abstime->tv_sec) - now.tv_sec) * 1000000000LL +
+                                   (abstime->tv_nsec - now.tv_nsec);
+            if (left <= 0) {
+                return;
+            }
+            if (static_cast<std::uint64_t>(left) < ns) {
+                ns = static_cast<std::uint64_t>(left);
+            }
+        }
+    }
+    std::futex_wait(word, expected, ns);
 }
 
 static pthread_record* current_pthread_record() {
@@ -3582,8 +3609,8 @@ static void pthread_start_trampoline(void* raw) {
         std::thread_exit(static_cast<std::uint64_t>(EINVAL));
     }
 
-    while (__atomic_load_n(&context->handle, __ATOMIC_ACQUIRE) == 0) {
-        std::yield();
+    while (__atomic_load_n(&context->ready, __ATOMIC_ACQUIRE) == 0) {
+        std::futex_wait(&context->ready, 0);
     }
     const pthread_t self = static_cast<pthread_t>(__atomic_load_n(&context->handle, __ATOMIC_ACQUIRE));
     pthread_record* record = register_pthread_record(self);
@@ -3611,6 +3638,7 @@ int pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*start_
     context->start = start_routine;
     context->arg = arg;
     context->handle = 0;
+    context->ready = 0;
 
     const std::ThreadHandle handle = std::thread_create(&pthread_start_trampoline, context);
     if (handle == static_cast<std::ThreadHandle>(-1)) {
@@ -3618,9 +3646,13 @@ int pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*start_
         return ENOMEM;
     }
 
-    __atomic_store_n(&context->handle, static_cast<std::uint64_t>(handle), __ATOMIC_RELEASE);
     register_pthread_record(static_cast<pthread_t>(handle));
     *thread = static_cast<pthread_t>(handle);
+    __atomic_store_n(&context->handle, static_cast<std::uint64_t>(handle), __ATOMIC_RELEASE);
+    // The thread frees the context: after the store it is only an address.
+    int* ready = &context->ready;
+    __atomic_store_n(ready, 1, __ATOMIC_RELEASE);
+    std::futex_wake(ready, 1);
     return 0;
 }
 
@@ -3652,7 +3684,7 @@ pthread_t pthread_self(void) {
     if (record != nullptr) {
         return record->thread;
     }
-    return static_cast<pthread_t>(std::getpid());
+    return static_cast<pthread_t>(std::gettid());
 }
 
 int pthread_equal(pthread_t a, pthread_t b) {
@@ -3851,13 +3883,25 @@ int pthread_mutex_lock(pthread_mutex_t* mutex) {
         return EINVAL;
     }
 
+    // lock: 0 free, 1 held, 2 held and waited for. Who has waited takes it with
+    // 2, as others may still wait: unlocking wakes one.
     for (;;) {
         const int result = pthread_mutex_trylock(mutex);
         if (result == 0 || result == EDEADLK) {
             return result;
         }
-        std::yield();
-        pthread_testcancel();
+        if (__atomic_load_n(&mutex->owner, __ATOMIC_ACQUIRE) == pthread_self()) {
+            std::yield();   // a normal mutex locked twice: waits for good, as it should
+            pthread_testcancel();
+            continue;
+        }
+        while (__atomic_exchange_n(&mutex->lock, 2, __ATOMIC_ACQUIRE) != 0) {
+            wait_slice(&mutex->lock, 2);
+            pthread_testcancel();
+        }
+        __atomic_store_n(&mutex->owner, pthread_self(), __ATOMIC_RELEASE);
+        mutex->recursion = 1;
+        return 0;
     }
 }
 
@@ -3875,7 +3919,9 @@ int pthread_mutex_unlock(pthread_mutex_t* mutex) {
     }
     mutex->recursion = 0;
     __atomic_store_n(&mutex->owner, 0UL, __ATOMIC_RELEASE);
-    __atomic_store_n(&mutex->lock, 0, __ATOMIC_RELEASE);
+    if (__atomic_exchange_n(&mutex->lock, 0, __ATOMIC_RELEASE) == 2) {
+        std::futex_wake(&mutex->lock, 1);
+    }
     return 0;
 }
 
@@ -3913,8 +3959,10 @@ int pthread_cond_signal(pthread_cond_t* cond) {
     if (cond == nullptr) {
         return EINVAL;
     }
-    if (__atomic_load_n(&cond->waiters, __ATOMIC_ACQUIRE) > 0) {
-        __atomic_add_fetch(&cond->signals, 1, __ATOMIC_RELEASE);
+    // signals counts them all: a waiter sleeps while it has not changed.
+    __atomic_add_fetch(&cond->signals, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&cond->waiters, __ATOMIC_SEQ_CST) > 0) {
+        std::futex_wake(&cond->signals, 1);
     }
     return 0;
 }
@@ -3923,10 +3971,9 @@ int pthread_cond_broadcast(pthread_cond_t* cond) {
     if (cond == nullptr) {
         return EINVAL;
     }
-    const int waiters = __atomic_load_n(&cond->waiters, __ATOMIC_ACQUIRE);
-    if (waiters > 0) {
-        __atomic_add_fetch(&cond->signals, waiters, __ATOMIC_RELEASE);
-        __atomic_add_fetch(&cond->broadcast, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&cond->signals, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&cond->waiters, __ATOMIC_SEQ_CST) > 0) {
+        std::futex_wake(&cond->signals, kWakeAll);
     }
     return 0;
 }
@@ -3937,8 +3984,8 @@ static int pthread_cond_wait_until(pthread_cond_t* cond, pthread_mutex_t* mutex,
         return EINVAL;
     }
 
-    __atomic_add_fetch(&cond->waiters, 1, __ATOMIC_ACQ_REL);
-    const int observedBroadcast = __atomic_load_n(&cond->broadcast, __ATOMIC_ACQUIRE);
+    __atomic_add_fetch(&cond->waiters, 1, __ATOMIC_SEQ_CST);
+    const int observed = __atomic_load_n(&cond->signals, __ATOMIC_SEQ_CST);
     int err = pthread_mutex_unlock(mutex);
     if (err != 0) {
         __atomic_sub_fetch(&cond->waiters, 1, __ATOMIC_ACQ_REL);
@@ -3946,16 +3993,7 @@ static int pthread_cond_wait_until(pthread_cond_t* cond, pthread_mutex_t* mutex,
     }
 
     for (;;) {
-        int signals = __atomic_load_n(&cond->signals, __ATOMIC_ACQUIRE);
-        while (signals > 0) {
-            if (__atomic_compare_exchange_n(&cond->signals, &signals, signals - 1, false,
-                                            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
-                __atomic_sub_fetch(&cond->waiters, 1, __ATOMIC_ACQ_REL);
-                return pthread_mutex_lock(mutex);
-            }
-        }
-
-        if (__atomic_load_n(&cond->broadcast, __ATOMIC_ACQUIRE) != observedBroadcast) {
+        if (__atomic_load_n(&cond->signals, __ATOMIC_ACQUIRE) != observed) {
             __atomic_sub_fetch(&cond->waiters, 1, __ATOMIC_ACQ_REL);
             return pthread_mutex_lock(mutex);
         }
@@ -3970,7 +4008,7 @@ static int pthread_cond_wait_until(pthread_cond_t* cond, pthread_mutex_t* mutex,
             pthread_mutex_lock(mutex);
             pthread_exit(PTHREAD_CANCELED);
         }
-        std::yield();
+        wait_slice(&cond->signals, observed, abstime);
     }
 }
 
@@ -4012,10 +4050,11 @@ int pthread_rwlock_tryrdlock(pthread_rwlock_t* rwlock) {
         __atomic_load_n(&rwlock->pending_writers, __ATOMIC_ACQUIRE) != 0) {
         return EBUSY;
     }
-    __atomic_add_fetch(&rwlock->readers, 1, __ATOMIC_ACQUIRE);
-    if (__atomic_load_n(&rwlock->writer, __ATOMIC_ACQUIRE) != 0 ||
-        __atomic_load_n(&rwlock->pending_writers, __ATOMIC_ACQUIRE) != 0) {
-        __atomic_sub_fetch(&rwlock->readers, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&rwlock->readers, 1, __ATOMIC_SEQ_CST);
+    if (__atomic_load_n(&rwlock->writer, __ATOMIC_SEQ_CST) != 0 ||
+        __atomic_load_n(&rwlock->pending_writers, __ATOMIC_SEQ_CST) != 0) {
+        __atomic_sub_fetch(&rwlock->readers, 1, __ATOMIC_SEQ_CST);
+        std::futex_wake(&rwlock->readers, kWakeAll);   // a writer may have seen it
         return EBUSY;
     }
     return 0;
@@ -4026,10 +4065,25 @@ int pthread_rwlock_rdlock(pthread_rwlock_t* rwlock) {
         return EINVAL;
     }
     while (pthread_rwlock_tryrdlock(rwlock) == EBUSY) {
-        std::yield();
+        const int pending = __atomic_load_n(&rwlock->pending_writers, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&rwlock->writer, __ATOMIC_ACQUIRE) != 0) {
+            wait_slice(&rwlock->writer, 1);
+        } else if (pending != 0) {
+            wait_slice(&rwlock->pending_writers, pending);
+        }
         pthread_testcancel();
     }
     return 0;
+}
+
+static void rwlock_writer_done(pthread_rwlock_t* rwlock) {
+    __atomic_store_n(&rwlock->writer, 0, __ATOMIC_SEQ_CST);
+    std::futex_wake(&rwlock->writer, kWakeAll);
+}
+
+static void rwlock_not_pending(pthread_rwlock_t* rwlock) {
+    __atomic_sub_fetch(&rwlock->pending_writers, 1, __ATOMIC_SEQ_CST);
+    std::futex_wake(&rwlock->pending_writers, kWakeAll);
 }
 
 int pthread_rwlock_trywrlock(pthread_rwlock_t* rwlock) {
@@ -4038,11 +4092,11 @@ int pthread_rwlock_trywrlock(pthread_rwlock_t* rwlock) {
     }
     int expected = 0;
     if (!__atomic_compare_exchange_n(&rwlock->writer, &expected, 1, false,
-                                     __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                                     __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
         return EBUSY;
     }
-    if (__atomic_load_n(&rwlock->readers, __ATOMIC_ACQUIRE) != 0) {
-        __atomic_store_n(&rwlock->writer, 0, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&rwlock->readers, __ATOMIC_SEQ_CST) != 0) {
+        rwlock_writer_done(rwlock);
         return EBUSY;
     }
     return 0;
@@ -4056,19 +4110,23 @@ int pthread_rwlock_wrlock(pthread_rwlock_t* rwlock) {
     for (;;) {
         int expected = 0;
         if (__atomic_compare_exchange_n(&rwlock->writer, &expected, 1, false,
-                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-            while (__atomic_load_n(&rwlock->readers, __ATOMIC_ACQUIRE) != 0) {
-                std::yield();
-                pthread_testcancel();
+                                        __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
+            for (int readers; (readers = __atomic_load_n(&rwlock->readers, __ATOMIC_SEQ_CST)) != 0;) {
+                wait_slice(&rwlock->readers, readers);
+                if (should_cancel_current_pthread()) {
+                    rwlock_not_pending(rwlock);
+                    rwlock_writer_done(rwlock);
+                    pthread_exit(PTHREAD_CANCELED);
+                }
             }
-            __atomic_sub_fetch(&rwlock->pending_writers, 1, __ATOMIC_ACQ_REL);
+            rwlock_not_pending(rwlock);
             return 0;
         }
         if (should_cancel_current_pthread()) {
-            __atomic_sub_fetch(&rwlock->pending_writers, 1, __ATOMIC_ACQ_REL);
+            rwlock_not_pending(rwlock);
             pthread_exit(PTHREAD_CANCELED);
         }
-        std::yield();
+        wait_slice(&rwlock->writer, 1);
     }
 }
 
@@ -4076,16 +4134,21 @@ int pthread_rwlock_unlock(pthread_rwlock_t* rwlock) {
     if (rwlock == nullptr) {
         return EINVAL;
     }
-    if (__atomic_load_n(&rwlock->writer, __ATOMIC_ACQUIRE) != 0) {
-        __atomic_store_n(&rwlock->writer, 0, __ATOMIC_RELEASE);
-        return 0;
-    }
-    int readers = __atomic_load_n(&rwlock->readers, __ATOMIC_ACQUIRE);
+    // A writer that waits for the readers holds `writer` as well: while there are
+    // readers, it is one of them that unlocks.
+    int readers = __atomic_load_n(&rwlock->readers, __ATOMIC_SEQ_CST);
     while (readers > 0) {
         if (__atomic_compare_exchange_n(&rwlock->readers, &readers, readers - 1, false,
-                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+            if (readers == 1) {
+                std::futex_wake(&rwlock->readers, kWakeAll);
+            }
             return 0;
         }
+    }
+    if (__atomic_load_n(&rwlock->writer, __ATOMIC_SEQ_CST) != 0) {
+        rwlock_writer_done(rwlock);
+        return 0;
     }
     return EPERM;
 }
@@ -4137,7 +4200,7 @@ int sem_wait(sem_t* sem) {
             __atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_ACQ_REL);
             return -1;
         }
-        std::yield();
+        wait_slice(&sem->value, 0);
         if (should_cancel_current_pthread()) {
             __atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_ACQ_REL);
             pthread_exit(PTHREAD_CANCELED);
@@ -4164,7 +4227,7 @@ int sem_timedwait(sem_t* sem, const struct timespec* abstime) {
             errno = ETIMEDOUT;
             return -1;
         }
-        std::yield();
+        wait_slice(&sem->value, 0, abstime);
         if (should_cancel_current_pthread()) {
             __atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_ACQ_REL);
             pthread_exit(PTHREAD_CANCELED);
@@ -4186,7 +4249,10 @@ int sem_post(sem_t* sem) {
             return -1;
         }
         if (__atomic_compare_exchange_n(&sem->value, &current, current + 1, false,
-                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+                                        __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
+            if (__atomic_load_n(&sem->waiters, __ATOMIC_SEQ_CST) > 0) {
+                std::futex_wake(&sem->value, 1);
+            }
             return 0;
         }
     }

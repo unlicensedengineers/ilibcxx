@@ -426,7 +426,7 @@ void Window::dispatch_key(const std::KeyEvent& event) {
     if (focus_ && focus_->enabled() && focus_->visible() && focus_->key_down(key_event)) {
         return;
     }
-    if (on_key_down(key_event)) {
+    if (!modal_ && on_key_down(key_event)) {
         return;
     }
     const bool plain = (event.modifiers & (std::KeyModifierControl | std::KeyModifierAlt)) == 0;
@@ -446,7 +446,9 @@ void Window::dispatch_key(const std::KeyEvent& event) {
         if (focus_ && focus_->enabled() && focus_->visible() && focus_->char_typed(key_event.text)) {
             return;
         }
-        on_char(key_event.text, key_event);
+        if (!modal_) {
+            on_char(key_event.text, key_event);
+        }
     }
 }
 
@@ -582,7 +584,9 @@ void Window::move_focus(bool backwards) {
     // Depth first over the visible, enabled part of the tree.
     Control* stack[32];
     int depth = 0;
-    if (root_) {
+    if (modal_) {
+        stack[depth++] = modal_->firstChild_;
+    } else if (root_) {
         stack[depth++] = root_->firstChild_;
     }
     while (depth > 0 && count < 64) {
@@ -635,6 +639,13 @@ void Window::forget(Control* control) {
     if (static_cast<Control*>(cancelButton_) == control) {
         cancelButton_ = nullptr;
     }
+    if (modal_ == control) {
+        modal_ = nullptr;
+    }
+}
+
+void Window::set_modal(Control* control) {
+    modal_ = control;
 }
 
 }  // namespace ui

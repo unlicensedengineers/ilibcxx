@@ -681,6 +681,69 @@ enum class Syscall : uint64_t {
     SurfaceFromBuffer,   // (dma-buf handle, width << 32 | height, pitch << 32 | format) -> surface handle
     SurfaceWaitIdle,     // (surface, timeout ms): 0 once no window shows it and the compositor let it go
     SurfaceExportBuffer, // (surface id; compositor): a GPU-buffer surface's dma-buf as a File handle, or -errno
+    StorageSync,         // (mode: 0 all, 1 only due) commit the ext4 volumes' running transactions
+    MemBench,            // (root; spec, size, reps) time one kernel memcpy/memset variant
+    ModuleList,          // (ModuleInfo* buffer, capacity) the loaded driver modules; returns how many
+    ModuleLoad,          // (root; path) load an .idrv driver module
+    PartitionList,       // (PartitionRecord* buffer, capacity) every disk's GPT partitions; returns how many
+    PartitionSetType,    // (root; disk, index) give an InstantOS partition the InstantOS data type
+    PartitionMount,      // (root; disk, index, path) mount an InstantOS partition's ext4
+    FutexWait,           // (u32* address, expected, timeout ns or ~0) sleep until woken; 0 or -errno
+    FutexWake,           // (u32* address, count) wake up to count waiters; returns how many
+    GetTgid,             // the process's id (GetPID is the calling thread's)
+    ThreadExitNotify,    // (u32* word) ThreadExit(0) that then stores 0 in word and wakes its waiters
+    MemfdCreate,         // (name, flags) a file of shared memory without a name; a File handle
+    Sigsuspend,          // (maskPtr) waits with that mask until a handler has run; -EINTR
+    Sigpending,          // (setPtr) the pending signals that are blocked
+    Sigtimedwait,        // (setPtr, siginfoPtr, timeoutNs; ~0 = none) takes a pending one of the set
+    Tgkill,              // (tgid, tid, sig) to one thread (si_code SI_TKILL); tgid 0 = any
+    GetRlimit,           // (resource, {cur, max}*) RLIMIT_NOFILE is kept; others unlimited
+    SetRlimit,           // (resource, const {cur, max}*) RLIMIT_NOFILE checked and kept
+};
+
+// PartitionList's records: the GPT partitions of every disk (DiskRegistry).
+struct PartitionRecord {
+    std::uint32_t disk;          // the disk's number (AHCI port order), from 0
+    std::uint32_t index;         // the GPT entry, from 1 (/dev/disk<disk>p<index>)
+    std::uint64_t startByte;
+    std::uint64_t lengthByte;
+    std::uint8_t typeGuid[16];   // as GPT stores them
+    std::uint8_t uniqueGuid[16];
+    char name[40];          // the GPT name, ASCII
+    std::uint32_t flags;         // PartitionFlags
+    std::uint32_t reserved;
+};
+
+enum PartitionFlags : std::uint32_t {
+    PartitionInstantOS = 1u << 0,   // InstantOS's: /dev node, re-type and mount allowed
+    PartitionEsp = 1u << 1,         // the EFI system partition
+    PartitionMounted = 1u << 2,     // the root, or mounted by PartitionMount
+};
+
+
+// ModuleList's records (one per loaded .idrv driver module, docs/idrv.md).
+struct ModuleInfo {
+    char name[32];
+    char version[16];
+    char description[80];
+    char source[96];        // the file it was loaded from
+    std::uint64_t base;          // where its image runs
+    std::uint32_t imageSize;
+    std::uint32_t devices;       // PCI devices it took
+    std::uint32_t relocations;
+    std::uint32_t flags;         // ModuleInfoFlags
+};
+
+enum ModuleInfoFlags : std::uint32_t {
+    ModuleInitFailed = 1u << 0,   // init returned an error (it stays loaded)
+    ModuleAtBoot = 1u << 1,       // loaded by the boot scan, not ModuleLoad
+};
+
+
+// StorageSync's argument (mirrors the kernel's StorageSyncMode).
+enum class StorageSyncMode : std::uint64_t {
+    All = 0,
+    Due = 1,
 };
 
 // Reboot's argument (mirrors the kernel's RebootMode).
@@ -838,8 +901,32 @@ inline std::uint64_t fcntl(Handle handle, std::uint64_t command, std::uint64_t v
     ));
 }
 
-inline std::uint64_t getpid() noexcept {
+// The calling thread's id; the main thread's is the process's (getpid).
+inline std::uint64_t gettid() noexcept {
     return _syscall_impl(static_cast<std::uint64_t>(Syscall::GetPID));
+}
+
+inline std::uint64_t getpid() noexcept {
+    return _syscall_impl(static_cast<std::uint64_t>(Syscall::GetTgid));
+}
+
+// Futexes: sleep until woken, if the word still holds `expected` (0, or -errno),
+// and wake up to `count` waiters (how many).
+inline constexpr std::uint64_t futex_no_timeout = ~0ULL;
+inline std::int64_t futex_wait(const volatile int* word, int expected, std::uint64_t timeout_ns = futex_no_timeout) noexcept {
+    return static_cast<std::int64_t>(_syscall_impl(
+        static_cast<std::uint64_t>(Syscall::FutexWait),
+        reinterpret_cast<std::uint64_t>(word),
+        static_cast<std::uint32_t>(expected),
+        timeout_ns
+    ));
+}
+inline std::int64_t futex_wake(const volatile int* word, std::uint64_t count) noexcept {
+    return static_cast<std::int64_t>(_syscall_impl(
+        static_cast<std::uint64_t>(Syscall::FutexWake),
+        reinterpret_cast<std::uint64_t>(word),
+        count
+    ));
 }
 
 inline std::uint64_t fork() noexcept {
