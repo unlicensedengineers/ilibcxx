@@ -93,8 +93,11 @@ public:
 
 protected:
     void place() override;
+    void theme_changed() override { load_icons(); }
 
 private:
+    void load_icons();
+
     struct Entry {
         char name[256];
         bool folder;

@@ -233,6 +233,16 @@ public:
         return c == '+' || c == '-' || c == '.' || (c >= '0' && c <= '9');
     }
 
+    bool parse_flag(double* out) noexcept {
+        skip_separators();
+        if (position_ >= span_.length || (span_.data[position_] != '0' && span_.data[position_] != '1')) {
+            return false;
+        }
+        *out = span_.data[position_] == '1' ? 1.0 : 0.0;
+        ++position_;
+        return true;
+    }
+
     bool parse(double* out) noexcept {
         skip_separators();
         if (position_ >= span_.length) {
@@ -1288,6 +1298,70 @@ private:
     bool hasOpenContour_;
 };
 
+// atan2 for the arcs (the library has no double one): a minimax polynomial
+// for atan on [0, 1], error below 1e-5 rad.
+double arc_atan2(double y, double x) {
+    const double ax = x < 0.0 ? -x : x;
+    const double ay = y < 0.0 ? -y : y;
+    if (ax == 0.0 && ay == 0.0) {
+        return 0.0;
+    }
+    const double a = ax > ay ? ay / ax : ax / ay;
+    const double s = a * a;
+    double r = ((-0.0464964749 * s + 0.15931422) * s - 0.327622764) * s * a + a;
+    if (ay > ax) r = kPi / 2.0 - r;
+    if (x < 0.0) r = kPi - r;
+    return y < 0.0 ? -r : r;
+}
+
+// SVG's elliptical arc from `from` to `to` (SVG 1.1 F.6.5: endpoint to
+// centre parameterization), as line segments.
+void add_svg_arc(PathDraw& path, Point from, double rx, double ry, double rotationDegrees, bool largeArc, bool sweep, Point to) {
+    if (rx < 0.0) rx = -rx;
+    if (ry < 0.0) ry = -ry;
+    if (rx == 0.0 || ry == 0.0 || (from.x == to.x && from.y == to.y)) {
+        path.line_to(to);
+        return;
+    }
+    const double phi = rotationDegrees * kPi / 180.0;
+    const double cosPhi = std::cos(phi);
+    const double sinPhi = std::sin(phi);
+    const double dx2 = (from.x - to.x) / 2.0;
+    const double dy2 = (from.y - to.y) / 2.0;
+    const double x1 = cosPhi * dx2 + sinPhi * dy2;
+    const double y1 = -sinPhi * dx2 + cosPhi * dy2;
+    const double lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
+    if (lambda > 1.0) {
+        const double scale = std::sqrt(lambda);
+        rx *= scale;
+        ry *= scale;
+    }
+    const double num = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
+    const double den = rx * rx * y1 * y1 + ry * ry * x1 * x1;
+    double coef = den > 0.0 && num > 0.0 ? std::sqrt(num / den) : 0.0;
+    if (largeArc == sweep) coef = -coef;
+    const double cxp = coef * rx * y1 / ry;
+    const double cyp = -coef * ry * x1 / rx;
+    const double cx = cosPhi * cxp - sinPhi * cyp + (from.x + to.x) / 2.0;
+    const double cy = sinPhi * cxp + cosPhi * cyp + (from.y + to.y) / 2.0;
+    const double ux = (x1 - cxp) / rx, uy = (y1 - cyp) / ry;
+    const double vx = (-x1 - cxp) / rx, vy = (-y1 - cyp) / ry;
+    const double theta = arc_atan2(uy, ux);
+    double delta = arc_atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+    if (!sweep && delta > 0.0) delta -= 2.0 * kPi;
+    if (sweep && delta < 0.0) delta += 2.0 * kPi;
+    int steps = static_cast<int>((delta < 0.0 ? -delta : delta) / (kPi / 24.0)) + 1;
+    if (steps < 2) steps = 2;
+    if (steps > 96) steps = 96;
+    for (int i = 1; i < steps; ++i) {
+        const double angle = theta + delta * static_cast<double>(i) / static_cast<double>(steps);
+        const double ex = rx * std::cos(angle);
+        const double ey = ry * std::sin(angle);
+        path.line_to({ cx + cosPhi * ex - sinPhi * ey, cy + sinPhi * ex + cosPhi * ey });
+    }
+    path.line_to(to);   // exactly where the next command starts
+}
+
 void add_ellipse_arc(PathDraw& path, double cx, double cy, double rx, double ry, double startRadians, double endRadians, int steps) {
     for (int i = 1; i <= steps; ++i) {
         const double t = static_cast<double>(i) / static_cast<double>(steps);
@@ -1579,15 +1653,11 @@ bool parse_path_data(RenderContext& context, const Style& style, Span data) {
                 double sweep = 0.0;
                 double x = 0.0;
                 double y = 0.0;
-                if (!parser.parse(&rx) || !parser.parse(&ry) || !parser.parse(&rotation) || !parser.parse(&largeArc) || !parser.parse(&sweep) || !parser.parse(&x) || !parser.parse(&y)) {
+                if (!parser.parse(&rx) || !parser.parse(&ry) || !parser.parse(&rotation) || !parser.parse_flag(&largeArc) || !parser.parse_flag(&sweep) || !parser.parse(&x) || !parser.parse(&y)) {
                     return false;
                 }
-                (void)rx;
-                (void)ry;
-                (void)rotation;
-                (void)largeArc;
-                (void)sweep;
-                path.line_to({ relative ? current.x + x : x, relative ? current.y + y : y });
+                add_svg_arc(path, current, rx, ry, rotation, largeArc != 0.0, sweep != 0.0,
+                            { relative ? current.x + x : x, relative ? current.y + y : y });
                 previousCommand = command;
             } else {
                 return false;

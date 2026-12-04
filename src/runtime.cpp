@@ -1,8 +1,11 @@
 #include <cstdlib.hpp>
 #include <runtime.hpp>
 
+// The environment (libinstant's getenv reads it).
+extern "C" void __instant_set_environ(char** envp) noexcept;
+
 extern "C" [[noreturn]] void userland_entry(unsigned long long argc, char** argv, char** envp) noexcept {
-    (void)envp;
+    __instant_set_environ(envp);
     std::exit(static_cast<std::uint64_t>(main(static_cast<int>(argc), argv)));
 }
 

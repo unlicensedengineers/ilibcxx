@@ -996,7 +996,7 @@ void TextEdit::paint(Canvas& canvas) {
             const int to = column_of(b);
             const int newline = selTo > end ? width / 2 : 0;   // the line break is selected too
             area.fill({ left + from * width, y, (to - from) * width + newline, lineHeight },
-                      focused() ? t.selection : t.selectionSide);
+                      focused() ? t.selection : t.selection);
         }
 
         int count = 0;
@@ -1037,7 +1037,7 @@ void TextEdit::paint(Canvas& canvas) {
     if (focused() && caretLine >= top_ && caretLine < last) {
         const int x = left + column_of(caret_) * width;
         const int y = kTopPad + (caretLine - top_) * lineHeight;
-        area.fill({ x, y + 1, 2, lineHeight - 2 }, t.accentLight);
+        area.fill({ x, y + 1, 2, lineHeight - 2 }, t.accent);
     }
 }
 

@@ -63,6 +63,18 @@ public:
     // exit code (1 if the window could not be made).
     int run(const WindowOptions& options);
 
+    // For a program with a loop of its own (the browser's), in place of
+    // run(): start() opens the window; the loop waits until event_handle()
+    // is readable, at most wait_ms() (std::kPollForever: no timer, nothing
+    // to paint), and then calls step(), which does what there is to do
+    // without waiting and returns false once the window is closed; finish()
+    // takes it off the screen. Watched handles are left to that loop.
+    bool start(const WindowOptions& options);
+    bool step();
+    void finish();
+    std::Handle event_handle() const { return events_; }
+    std::uint64_t wait_ms() const { return next_wait_ms(); }
+
     // Marks part of the window (all of it) to be painted.
     void invalidate();
     void invalidate(const Rect& rect);
@@ -85,6 +97,11 @@ public:
     bool focused() const { return focused_; }
     // Ends the loop after the current message (on_close is not asked).
     void close();
+    // Over the whole screen without its frame, the taskbar hidden, or back
+    // (the compositor does it; on_size follows). F11 toggles it in any app
+    // whose on_key_down leaves the key.
+    void set_fullscreen(bool fullscreen);
+    bool fullscreen() const { return fullscreen_; }
     // Whether the key (a std::KeyCode) is held, as far as this window saw.
     bool key_held(std::uint16_t key) const;
 
@@ -105,6 +122,14 @@ public:
     // Escape). Null ends it.
     void set_modal(Control* control);
     Control* modal() const { return modal_; }
+    // A popup (a Select's list): drawn over everything (it is put last
+    // among the root's children), it takes the keyboard focus, and a press
+    // anywhere else closes it and does nothing more. close_popup() gives the
+    // focus back and calls the popup's popup_closed().
+    void open_popup(Control* popup);
+    void close_popup();
+    Control* popup() const { return popup_; }
+
     // Mouse events go to `control` until release, wherever the pointer is.
     void capture_mouse(Control* control) { capture_ = control; }
     Control* mouse_capture() const { return capture_; }
@@ -136,6 +161,10 @@ protected:
     virtual void on_timer(int id) { (void)id; }
     // A watched handle can be read (or its other end is gone).
     virtual void on_readable(std::Handle handle) { (void)handle; }
+    // The desktop's theme changed (Settings › Colors): ui::theme() has been
+    // read again and every control told (Control::theme_changed). Remake
+    // what the app made from its colours; the whole window is repainted.
+    virtual void on_theme_changed() {}
     // The close button: return false to stay open.
     virtual bool on_close() { return true; }
     virtual void on_destroy() {}
@@ -153,6 +182,7 @@ private:
     static constexpr int kMaxWatches = 4;
 
     bool open(const WindowOptions& options);
+    void take_events();
     bool make_buffer(int width, int height);
     void teardown();
     void dispatch(const std::Event& event);
@@ -165,6 +195,10 @@ private:
     void move_focus(bool backwards);
     void forget(Control* control);
     void set_hover(Control* control);
+    // The focus ring: drawn while the keyboard moves the focus (Windows'
+    // focus-visible), around focus_ring() of the focused control.
+    void invalidate_focus_ring(Control* control);
+    void set_focus_visible(bool visible);
 
     std::Handle compositor_;
     std::Handle window_;
@@ -178,8 +212,12 @@ private:
     Control* capture_ = nullptr;
     Control* hover_ = nullptr;
     Control* modal_ = nullptr;
+    Control* popup_ = nullptr;
+    Control* popupFocus_ = nullptr;   // the focus before the popup opened
+    bool swallowRelease_ = false;     // a press closed the popup: its release does nothing
     Button* defaultButton_ = nullptr;
     Button* cancelButton_ = nullptr;
+    bool fullscreen_ = false;
     int width_ = 0;
     int height_ = 0;
     int pendingWidth_ = 0;
@@ -187,6 +225,7 @@ private:
     Rect dirty_ = {};
     bool running_ = false;
     bool focused_ = false;
+    bool focusVisible_ = false;
     std::uint16_t buttons_ = 0;
     std::uint64_t lastPressMs_ = 0;
     int lastPressX_ = 0;

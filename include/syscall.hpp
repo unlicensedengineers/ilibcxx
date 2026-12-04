@@ -206,14 +206,32 @@ enum WindowStateFlags : std::uint32_t {
     WindowStateFocused = 1 << 0,
     WindowStateMinimized = 1 << 1,
     WindowStateMaximized = 1 << 2,
-    WindowStateClosed = 1 << 3
+    WindowStateClosed = 1 << 3,
+    // The window covers the whole screen without a frame (the compositor put
+    // it there for a RequestFullscreen of its owner's), and the taskbar hides
+    // while it is on top.
+    WindowStateFullscreen = 1 << 4,
+    // Its owner asked for fullscreen (RequestFullscreen) and has not left it.
+    WindowStateWantsFullscreen = 1 << 5
 };
 
 enum class WindowControlAction : std::uint32_t {
     Restore = 0,
     Minimize = 1,
     Maximize = 2,
-    Close = 3
+    Close = 3,
+    // Compositor only, the window id unused: keys stop going to the focused
+    // window (the compositor still gets them) until released or it exits.
+    GrabKeyboard = 4,
+    ReleaseKeyboard = 5,
+    // The window's owner may ask for these two on its own windows: they set or
+    // clear WindowStateWantsFullscreen, and the compositor acts on it.
+    RequestFullscreen = 6,
+    RequestWindowed = 7,
+    // Compositor only: the window's content at (x, y), width x height (the
+    // screen), and back to where it was.
+    Fullscreen = 8,
+    ExitFullscreen = 9
 };
 
 struct WindowInfo {
@@ -283,6 +301,9 @@ enum KeyCode : std::uint16_t {
     KeyNumLock = 0x53, KeypadSlash, KeypadAsterisk, KeypadMinus, KeypadPlus, KeypadEnter,
     Keypad1 = 0x59, Keypad2, Keypad3, Keypad4, Keypad5, Keypad6, Keypad7, Keypad8, Keypad9, Keypad0,
     KeypadPeriod = 0x63, KeyNonUsBackslash, KeyApplication,
+    // The HID keyboard page's volume keys; consumer-page keys (0x0C: 0xE2, 0xE9,
+    // 0xEA) and PS/2's E0 20/30/2E are reported as these.
+    KeyMute = 0x7F, KeyVolumeUp, KeyVolumeDown,
     KeyLeftControl = 0xE0, KeyLeftShift, KeyLeftAlt, KeyLeftSuper,
     KeyRightControl, KeyRightShift, KeyRightAlt, KeyRightSuper,
 };
@@ -299,7 +320,9 @@ enum class WindowEventAction : uint16_t {
     FocusLost,
     CloseRequested,
     Resized,
-    Moved
+    Moved,
+    // The compositor: the theme (light/dark) changed; reread it and repaint.
+    ThemeChanged
 };
 
 // action: Press, Release, or Repeat while held. keycode: a KeyCode.
@@ -699,6 +722,163 @@ enum class Syscall : uint64_t {
     Tgkill,              // (tgid, tid, sig) to one thread (si_code SI_TKILL); tgid 0 = any
     GetRlimit,           // (resource, {cur, max}*) RLIMIT_NOFILE is kept; others unlimited
     SetRlimit,           // (resource, const {cur, max}*) RLIMIT_NOFILE checked and kept
+    Madvise,             // (addr, length, advice) MADV_DONTNEED/MADV_FREE drop private pages
+    Profile,             // (op, arg1, arg2) root: the kernel's sampling profiler (/bin/kprof)
+    AudioTest,           // 181: (AudioTestCommand, a, b, c, d) root: play PCM on the audio device (/bin/audio-test)
+    Audio,               // 182: (AudioCommand, a, b, c) audio devices: info, open a stream (root), wait, volume
+    SharedGrant,         // 183: (handle, pid) give a process a handle to the same shared memory; its handle value
+    SysStats,            // 184: (op, a, b, c) the Task Manager's figures: SysStatsInfo, ProcStatsEntry records
+    Clipboard,           // 185: (op, a, b, c, d) the system's clipboard and its history: ClipboardOp
+    Accounts,            // 186: (op, a, b, c) who can sign in: AccountsOp
+    EfiVariable,         // 187: (EfiVariableOp, EfiVariableRequest*) UEFI variables: the boot menu (set: root)
+    PartitionInfo,       // 188: (disk, index, PartitionDetails*) a partition's file system, label and mount
+    SleepNs,               // 189: (ns) sleep at least this long, to the tick (nanosleep)
+};
+
+// Clipboard (185): the system's clipboard and its history (cpu/clipboard.hpp,
+// <instantos/clipboard.h>). An entry is up to kClipboardMaxFormats
+// representations of one thing (a MIME type and its bytes: "text/plain"
+// UTF-8, "image/png"); the newest is the clipboard, the rest its history
+// (Super+V). Any program may read and write it.
+constexpr std::uint32_t kClipboardMaxFormats = 4;
+constexpr std::uint32_t kClipboardMaxHistory = 25;
+constexpr std::uint64_t kClipboardMaxEntryBytes = 64ULL << 20;
+
+enum ClipboardOp : std::uint64_t {
+    ClipboardSet = 0,       // (const ClipboardFormatIn*, count) a new entry on top; its id (a text already there moves up)
+    ClipboardGet = 1,       // (id (0: the top), mime (0/"": its first), buffer, capacity) the size; copies up to capacity
+    ClipboardList = 2,      // (ClipboardEntryInfo*, capacity) the entries, newest first; how many there are
+    ClipboardSelect = 3,    // (id) that entry goes on top
+    ClipboardRemove = 4,    // (id) forgets it; 0: every entry
+    ClipboardSequence = 5,  // () a number that changes whenever the clipboard does
+};
+
+struct ClipboardFormatIn {
+    std::uint64_t mime;   // a NUL-terminated MIME type, at most 47 characters
+    std::uint64_t data;
+    std::uint64_t size;
+};
+
+struct ClipboardEntryInfo {
+    std::uint64_t id;
+    std::uint64_t timeNs;                     // Unix time it was copied
+    std::uint32_t sourcePID;
+    std::uint32_t formatCount;
+    char source[32];                     // the copying program's name
+    char mimes[kClipboardMaxFormats][48];
+    std::uint64_t sizes[kClipboardMaxFormats];
+    char preview[160];                   // the start of its "text/plain" (whole characters), or ""
+};
+
+// Accounts (186): who can sign in (cpu/user/user.hpp, <instantos/accounts.h>).
+// (op, a, b, c). List: (AccountInfo* out, capacity) the count. Add: (const
+// AccountRequest*) an administrator's: the new uid. Remove: (uid) an
+// administrator's, not yourself, not root, not the last administrator.
+// SetPassword: (const AccountRequest*: uid, password, oldPassword) your own
+// with the old one, anyone's as an administrator; "" is none.
+// SetDisplayName: (const AccountRequest*: uid, displayName). SetFlags: (uid,
+// flags, mask) AccountAdmin and AccountHidden an administrator's,
+// AccountAutoLogin your own too. Verify: (const AccountRequest*: name,
+// password) root only: 0 or -EACCES. Status: (AccountsStatus*).
+enum AccountFlags : uint32_t {
+    AccountAdmin = 1u << 0,
+    AccountAutoLogin = 1u << 1,
+    AccountHidden = 1u << 2,
+    AccountNoPassword = 1u << 3,
+};
+
+enum AccountsOp : uint64_t {
+    AccountsList = 0,
+    AccountsAdd = 1,
+    AccountsRemove = 2,
+    AccountsSetPassword = 3,
+    AccountsSetDisplayName = 4,
+    AccountsSetFlags = 5,
+    AccountsVerify = 6,
+    AccountsStatusOp = 7,
+    // (const AccountRequest*: name, password): with that account's password
+    // the calling process becomes it (uid and gid): su. -EACCES otherwise.
+    AccountsBecome = 8,
+};
+
+struct AccountInfo {
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t flags;                      // AccountFlags
+    uint32_t reserved;
+    uint64_t createdUnix;
+    uint64_t passwordChangedUnix;
+    char name[32];
+    char displayName[64];
+    char home[128];
+};
+
+struct AccountRequest {
+    uint32_t uid;
+    uint32_t flags;
+    char name[32];
+    char displayName[64];
+    char password[128];
+    char oldPassword[128];
+};
+
+enum AccountsStatusFlags : uint32_t {
+    AccountsPersistent = 1u << 0,        // kept in /config/users.db
+    AccountsNeedsSetup = 1u << 1,        // installed, no account but root yet
+    AccountsLive = 1u << 2,              // the live image
+};
+
+struct AccountsStatus {
+    uint32_t flags;                      // AccountsStatusFlags
+    uint32_t count;
+    char forcedAutoLogin[32];            // the tests' (QEMU fw_cfg opt/instantos/autologin), or ""
+};
+
+
+// SysStats (184): what the Task Manager shows. Op 0 (SysStatsSystem): the
+// system, into a SysStatsInfo; op 1 (SysStatsProcesses): (entries, capacity,
+// total*) one ProcStatsEntry per process, its threads folded in. CPU times
+// are nanoseconds since boot; a rate is the difference of two readings.
+constexpr uint32_t kSysStatsMaxCpus = 16;
+
+enum SysStatsOp : uint64_t {
+    SysStatsSystem = 0,
+    SysStatsProcesses = 1,
+};
+
+struct SysStatsInfo {
+    uint64_t uptimeNs;
+    uint32_t cpuCount;
+    uint32_t tscKhz;                     // the TSC's rate (about the CPU's base clock)
+    uint64_t cpuBusyNs[kSysStatsMaxCpus];
+    uint64_t cpuIdleNs[kSysStatsMaxCpus];
+    uint64_t memTotalBytes;              // usable RAM
+    uint64_t memFreeBytes;
+    uint64_t memCachedBytes;             // file pages kept in memory (FileCache)
+    uint64_t kernelHeapBytes;
+    uint64_t netRxBytes;
+    uint64_t netTxBytes;
+    uint64_t netRxPackets;
+    uint64_t netTxPackets;
+    uint64_t diskReadBytes;
+    uint64_t diskWriteBytes;
+    uint64_t diskReads;
+    uint64_t diskWrites;
+    uint32_t processCount;
+    uint32_t threadCount;
+    char cpuName[48];                    // CPUID's brand string
+};
+
+struct ProcStatsEntry {
+    uint32_t pid;                        // the process (its main thread's id)
+    uint32_t parentPID;
+    uint32_t uid;
+    uint32_t state;                      // the main thread's ProcessState
+    uint32_t threads;
+    uint32_t priority;
+    uint64_t cpuNs;                      // all its threads, since it started
+    uint64_t residentBytes;              // user pages present in its address space
+    char name[64];
 };
 
 // PartitionList's records: the GPT partitions of every disk (DiskRegistry).
@@ -718,6 +898,47 @@ enum PartitionFlags : std::uint32_t {
     PartitionInstantOS = 1u << 0,   // InstantOS's: /dev node, re-type and mount allowed
     PartitionEsp = 1u << 1,         // the EFI system partition
     PartitionMounted = 1u << 2,     // the root, or mounted by PartitionMount
+    PartitionReadOnlyMount = 1u << 3,   // mounted read-only under /XTDrives
+};
+
+// PartitionSetType's flags (third argument).
+enum PartitionSetTypeFlags : uint64_t {
+    PartitionClaim = 1,   // also another system's partition: the installer erases it next
+};
+
+// PartitionInfo (188): what a partition holds. fsType: "ext4", "fat32",
+// "ntfs", "bitlocker", "luks", "btrfs", "swap", "unknown".
+struct PartitionDetails {
+    char fsType[24];
+    char label[64];        // the volume's label, when it is mounted
+    char mountPath[96];    // where it is mounted, "" nowhere
+    uint32_t flags;        // PartitionDetailFlags
+    uint32_t reserved;
+};
+
+enum PartitionDetailFlags : uint32_t {
+    PartitionDetailReadOnly = 1u << 0,   // mounted read-only (under /XTDrives)
+};
+
+// EfiVariable (187): the firmware's variables (boot/efi_runtime.hpp). Status
+// returns 1 when the runtime services are there. Get: size is the buffer's
+// capacity in and the variable's size out (-ERANGE when it does not fit).
+// Set (root): size 0 deletes. NextName: name in (empty to start) and out with
+// its guid; -ENOENT after the last. Data up to 64 KiB.
+enum EfiVariableOp : uint64_t {
+    EfiVarStatus = 0,
+    EfiVarGet = 1,
+    EfiVarSet = 2,
+    EfiVarNextName = 3,
+};
+
+struct EfiVariableRequest {
+    uint16_t name[128];    // UTF-16, ends with 0
+    uint8_t guid[16];      // as EFI_GUID lays it out
+    uint32_t attributes;
+    uint32_t reserved;
+    uint64_t data;         // the bytes (a user pointer)
+    uint64_t size;
 };
 
 
@@ -766,7 +987,107 @@ enum class GpuTestCommand : std::uint64_t {
     Ppgtt = 8,      // a 48-bit per-process address space: a batch in it stores, read back unflushed
     DrmWithoutGpu = 9, // let /dev/dri/renderD128 open with no Intel GPU (QEMU checks; execbuffer: ENODEV)
     DrmState = 10,     // the request queue, the engines and what the requests took (gpu-test state)
+    ClockAuto = 11,    // the GPU clock follows the work (the default)
+    ClockMax = 12,     // held at its maximum
+    ClockMin = 13,     // held at its minimum
 };
+
+// AudioTest commands (mirrors the kernel's AudioTestCommand), root only: the
+// first audio device with a fixed stream of 48000 Hz, 2 channels, s16le,
+// 8 periods of 1920 bytes (10 ms each).
+enum class AudioTestCommand : std::uint64_t {
+    Info = 0,   // a = AudioTestResult*: the device and the stream Play would use; counters 0
+    Play = 1,   // a = PCM (interleaved s16le stereo), b = bytes (a multiple of 4), c = AudioTestResult*
+};
+
+// AudioTest's result (mirrors the kernel's; 96 bytes, no padding).
+struct AudioTestResult {
+    std::uint64_t framesPlayed;   // frames of the caller's PCM the device read
+    std::uint64_t interrupts;     // the device's period interrupts at stop
+    std::uint64_t underruns;      // times the hardware passed what was written
+    std::uint64_t elapsedUs;      // start .. stop
+    std::uint32_t rate;
+    std::uint32_t channels;
+    std::uint32_t bits;
+    std::uint32_t periodBytes;
+    std::uint32_t periods;
+    std::uint32_t ringBytes;
+    char device[32];              // the driver's name, NUL-terminated
+    std::uint64_t wakes;          // period interrupts that woke the writer
+};
+static_assert(sizeof(AudioTestResult) == 96, "AudioTestResult is shared with the kernel");
+
+// Audio commands (mirrors the kernel's AudioCommand; audio plan step 4). A device's
+// stream has one owner at a time, normally audio-manager: Open maps the
+// device's ring (48000 Hz, 2 channels, s16le interleaved) into the caller and
+// gives an Audio handle; the stream ends when the handle and the mapping are
+// both gone. The owner writes ahead of the hardware and tells the kernel how
+// far (`written`, unwrapped bytes since Start); the kernel follows the
+// hardware's position at every period interrupt, and when it passes what was
+// written (an underrun) counts it, logs it and silences the ring, so stale
+// audio is not looped. The writer then picks up past `played`.
+enum class AudioCommand : std::uint64_t {
+    Info = 0,       // a = device index, b = AudioDeviceInfo*; -ENODEV past the last device
+    Open = 1,       // root: a = device index, b = AudioOpenArgs* (in/out); -EBUSY when owned
+    Start = 2,      // a = handle, b = bytes already written into the ring
+    Stop = 3,       // a = handle
+    Wait = 4,       // a = handle, b = AudioWaitArgs* (in/out)
+    SetVolume = 5,  // a = handle, b = step (0 .. volumeSteps-1), c = mute (0/1)
+};
+
+struct AudioDeviceInfo {
+    char name[32];                // the driver's, NUL-terminated
+    std::uint32_t rate;                // the device's preferred format (48000, 2, 16 for HDA)
+    std::uint32_t channels;
+    std::uint32_t bits;
+    std::uint32_t busy;                // a stream owner has it
+    std::uint32_t volumeSteps;         // 0: no hardware volume
+    std::int32_t volumeStepCentiDb;    // each step, in 1/100 dB
+    std::uint32_t volumeZeroDbStep;    // the step at 0 dB
+    std::uint32_t hasMute;
+    std::uint32_t volumeStep;          // the current setting
+    std::uint32_t muted;
+    std::uint32_t jacks;               // AudioJack* bits: what is plugged in
+    std::uint32_t present;             // 0: unplugged (its slot stays, so indices are stable)
+    char label[64];               // for people: "Speakers (Realtek ALC221)"
+    std::uint32_t index;               // the slot asked for
+    std::uint32_t reserved;
+};
+static_assert(sizeof(AudioDeviceInfo) == 152, "AudioDeviceInfo is shared with the kernel");
+
+enum AudioJackBits : std::uint32_t {
+    AudioJackHeadphone = 1u << 0,
+    AudioJackLineOut = 1u << 1,
+};
+
+struct AudioOpenArgs {
+    std::uint32_t periodBytes;         // in: a multiple of 128 (0: 10 ms)
+    std::uint32_t periods;             // in: 2..32 (0: 8)
+    std::uint32_t rate;                // in/out: 0 for the device's preferred (Info's rate)
+    std::uint32_t channels;            // in/out: 0 for its preferred; s16le interleaved
+    std::uint64_t handle;              // out: the Audio handle
+    std::uint64_t ring;                // out: where the ring is mapped, read+write
+    std::uint32_t ringBytes;           // out: periodBytes * periods
+    std::uint32_t reserved;
+};
+static_assert(sizeof(AudioOpenArgs) == 40, "AudioOpenArgs is shared with the kernel");
+
+struct AudioWaitArgs {
+    // In.
+    std::uint64_t written;             // stream bytes written into the ring since Start
+    std::uint64_t timeoutMs;           // 0: do not block
+    std::uint64_t jackEvents;          // the count last seen: a different one returns at once
+    // Out. Wait returns after a period interrupt since the handle's last Wait,
+    // a jack change, the timeout, or a signal (-EINTR); these are filled in
+    // each time.
+    std::uint64_t played;              // stream bytes the hardware has read since Start
+    std::uint64_t periods;             // period interrupts since Start
+    std::uint64_t underruns;           // since Start
+    std::uint64_t jackEventsNow;       // jack changes since boot
+    std::uint32_t jacks;               // AudioJack* bits
+    std::uint32_t running;
+};
+static_assert(sizeof(AudioWaitArgs) == 64, "AudioWaitArgs is shared with the kernel");
 
 // Display commands (mirrors the kernel's DisplayCommand) (the graphics-compositor only): tear-free presentation on
 // the Intel Gen9 display. The kernel owns two scanout buffers the size of the
@@ -1021,6 +1342,24 @@ inline std::uint64_t display(DisplayCommand command, std::uint64_t arg) noexcept
 inline std::uint64_t gpu_test(GpuTestCommand command, char* buffer, std::uint64_t length) noexcept {
     return _syscall_impl(static_cast<std::uint64_t>(Syscall::GpuTest), static_cast<std::uint64_t>(command),
                          reinterpret_cast<std::uint64_t>(buffer), length);
+}
+
+// Audio experiments (root only, see AudioTestCommand): Info fills `result`;
+// Play plays `bytes` of `pcm` and fills `result` (also after -EINTR). Returns
+// 0 or -errno (-EPERM, -ENODEV, -EBUSY, -EINVAL, -EFAULT, -EINTR, -ETIMEDOUT).
+inline std::uint64_t audio_test(AudioTestCommand command, const void* pcm, std::uint64_t bytes,
+                                AudioTestResult* result) noexcept {
+    if (command == AudioTestCommand::Info) {
+        return _syscall_impl(static_cast<std::uint64_t>(Syscall::AudioTest), static_cast<std::uint64_t>(command),
+                             reinterpret_cast<std::uint64_t>(result));
+    }
+    return _syscall_impl(static_cast<std::uint64_t>(Syscall::AudioTest), static_cast<std::uint64_t>(command),
+                         reinterpret_cast<std::uint64_t>(pcm), bytes, reinterpret_cast<std::uint64_t>(result));
+}
+
+// Audio devices (see AudioCommand): audio(command, a, b, c).
+inline std::uint64_t audio(AudioCommand command, std::uint64_t a = 0, std::uint64_t b = 0, std::uint64_t c = 0) noexcept {
+    return _syscall_impl(static_cast<std::uint64_t>(Syscall::Audio), static_cast<std::uint64_t>(command), a, b, c);
 }
 
 inline std::uint64_t getunixtime() noexcept {
@@ -1366,6 +1705,18 @@ inline std::uint64_t spawn(
     ));
 }
 
+// The Task Manager's figures (SysStats): the system, and one record per
+// process; the latter returns how many it wrote, *total how many there are.
+inline std::uint64_t sys_stats(SysStatsInfo* info) noexcept {
+    return _syscall_impl(static_cast<std::uint64_t>(Syscall::SysStats), SysStatsSystem,
+                         reinterpret_cast<std::uint64_t>(info));
+}
+
+inline std::uint64_t proc_stats(ProcStatsEntry* entries, std::uint64_t capacity, std::uint64_t* total) noexcept {
+    return _syscall_impl(static_cast<std::uint64_t>(Syscall::SysStats), SysStatsProcesses,
+                         reinterpret_cast<std::uint64_t>(entries), capacity, reinterpret_cast<std::uint64_t>(total));
+}
+
 inline std::uint64_t getuserinfo(std::uint64_t uid, UserInfo* info) noexcept {
     return _syscall_impl(
         static_cast<std::uint64_t>(Syscall::GetUserInfo),
@@ -1393,6 +1744,12 @@ inline Handle shared_alloc(std::uint64_t size) noexcept {
 
 inline void* shared_map(Handle handle) noexcept {
     return reinterpret_cast<void*>(_syscall_impl(static_cast<std::uint64_t>(Syscall::SharedMap), handle));
+}
+
+// Gives process `pid` a handle to the same shared memory; returns the handle's
+// value in that process (or -errno).
+inline std::uint64_t shared_grant(Handle handle, std::uint64_t pid) noexcept {
+    return _syscall_impl(static_cast<std::uint64_t>(Syscall::SharedGrant), handle, pid);
 }
 
 inline std::uint64_t shared_free(Handle handle) noexcept {
@@ -1497,6 +1854,16 @@ inline std::uint64_t compositor_control_window(std::uint64_t windowId, WindowCon
     const std::uint64_t xy = static_cast<std::uint32_t>(maxX) | (static_cast<std::uint64_t>(static_cast<std::uint32_t>(maxY)) << 32);
     return _syscall_impl(static_cast<std::uint64_t>(Syscall::WindowControl), windowId, static_cast<std::uint64_t>(action),
                          xy, static_cast<std::uint64_t>(maxWidth), static_cast<std::uint64_t>(maxHeight));
+}
+
+// Asks the compositor to show `window` (the program's own handle) over the
+// whole screen without its frame, or to bring it back; the window gets a
+// Resized event when it is done (WindowStateFullscreen in its state).
+inline std::uint64_t window_request_fullscreen(Handle window, bool fullscreen) noexcept {
+    return _syscall_impl(static_cast<std::uint64_t>(Syscall::WindowControl), window,
+                         static_cast<std::uint64_t>(fullscreen ? WindowControlAction::RequestFullscreen
+                                                               : WindowControlAction::RequestWindowed),
+                         0, 0, 0);
 }
 
 inline Handle queue_create() noexcept {

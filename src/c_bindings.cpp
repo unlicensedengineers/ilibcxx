@@ -1668,8 +1668,31 @@ int atoi(const char* nptr) {
     return static_cast<int>(strtol(nptr, nullptr, 10));
 }
 
+// The environment the program started with (crt0 passes it in).
+char** environ = nullptr;
+
+void __instant_set_environ(char** envp) {
+    environ = envp;
+}
+
 char* getenv(const char* name) {
-    (void)name;
+    if (!environ || !name || !name[0]) {
+        return nullptr;
+    }
+    size_t n = 0;
+    while (name[n]) {
+        ++n;
+    }
+    for (char** entry = environ; *entry; ++entry) {
+        const char* e = *entry;
+        size_t k = 0;
+        while (k < n && e[k] == name[k]) {
+            ++k;
+        }
+        if (k == n && e[k] == '=') {
+            return const_cast<char*>(e + n + 1);
+        }
+    }
     return nullptr;
 }
 

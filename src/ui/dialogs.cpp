@@ -1,13 +1,13 @@
 #include <ui/dialogs.hpp>
 
 #include <cstring.hpp>
+#include <instantos/paths.h>
 #include <memory.hpp>
 
 namespace ui {
 
 namespace {
 
-constexpr int kCardRadius = 12;
 constexpr int kCardPadding = 16;
 constexpr int kButtonWidth = 96;
 constexpr int kMaxEntries = 1024;
@@ -95,16 +95,16 @@ void Sheet::resized() {
 void Sheet::paint(Canvas& canvas) {
     const Theme& t = theme();
     canvas.fill({ 0, 0, bounds().width, bounds().height }, t.scrim);
-    canvas.fill_rounded(card_, kCardRadius, t.window);
-    canvas.frame(card_, t.border, 1, kCardRadius);
+    canvas.fill_rounded(card_, t.cardRadius, t.window);
+    canvas.frame(card_, t.border, 1, t.cardRadius);
 }
 
 // ---- MessageSheet ------------------------------------------------------------------
 
 MessageSheet::MessageSheet(Window* window)
     : Sheet(window), title_(this), message_(this), first_(this), second_(this), third_(this) {
-    title_.set_font(&theme().fontMedium());
-    message_.set_color(theme().textDim);
+    title_.set_font(&theme().fontTitle());
+    message_.set_color(&ui::Theme::textDim);
     first_.on_click = [this] { choose(0); };
     second_.on_click = [this] { choose(1); };
     third_.on_click = [this] { choose(2); };
@@ -126,7 +126,7 @@ void MessageSheet::show(const char* title, const char* message, const char* firs
     }
     const Theme& t = theme();
     int width = t.font().width(message) + 2 * 24;
-    const int titleWidth = t.fontMedium().width(title) + 2 * 24;
+    const int titleWidth = t.fontTitle().width(title) + 2 * 24;
     width = titleWidth > width ? titleWidth : width;
     width = width < 380 ? 380 : width > 600 ? 600 : width;
     open_sheet({ width, 140 });
@@ -170,16 +170,11 @@ FileDialog::FileDialog(Window* window)
     : Sheet(window), title_(this), path_(this), list_(this), name_(this), status_(this), cancel_(this, "Cancel"),
       ok_(this, "Open") {
     const Theme& t = theme();
-    title_.set_font(&t.fontMedium());
-    path_.set_font(&t.fontSmall()).set_color(t.textDim);
-    status_.set_font(&t.fontSmall()).set_color(t.textDim);
+    title_.set_font(&t.fontTitle());
+    path_.set_font(&t.fontSmall()).set_color(&ui::Theme::textDim);
+    status_.set_font(&t.fontSmall()).set_color(&ui::Theme::textDim);
     name_.set_placeholder("File name");
-    if (folderIcon_.load_svg("/bin/icons/folder.svg", t.iconSize, t.iconSize)) {
-        folderIcon_.tint(t.kindFolder);
-    }
-    if (fileIcon_.load_svg("/bin/icons/file.svg", t.iconSize, t.iconSize)) {
-        fileIcon_.tint(t.kindFile);
-    }
+    load_icons();
 
     list_.row_text = [this](int row) -> const char* { return row >= 0 && row < count_ ? entries_[row].name : ""; };
     list_.draw_row = [this](Canvas& canvas, int row, const Rect& rect, bool selected) {
@@ -328,7 +323,7 @@ void FileDialog::activate(int row) {
         char path[512];
         join(entry.name, path, sizeof(path));
         if (!read_directory(path)) {
-            status_.set_color(theme().danger).set_text("That folder cannot be opened");
+            status_.set_color(&ui::Theme::danger).set_text("That folder cannot be opened");
         }
         return;
     }
@@ -344,7 +339,7 @@ void FileDialog::accept() {
             activate(row);
             return;
         }
-        status_.set_color(theme().danger).set_text("Type a file name");
+        status_.set_color(&ui::Theme::danger).set_text("Type a file name");
         return;
     }
     char full[512];
@@ -358,12 +353,12 @@ void FileDialog::accept() {
     std::Stat st = {};
     const bool exists = std::stat(full, &st) != kFail;
     if (mode_ == Mode::Open && !exists) {
-        status_.set_color(theme().danger).set_text("There is no file by that name here");
+        status_.set_color(&ui::Theme::danger).set_text("There is no file by that name here");
         return;
     }
     if (mode_ == Mode::Save && exists && std::strcmp(confirm_, full) != 0) {
         copy_text(confirm_, sizeof(confirm_), full);
-        status_.set_color(theme().danger).set_text("It exists already: Save again to replace it");
+        status_.set_color(&ui::Theme::danger).set_text("It exists already: Save again to replace it");
         return;
     }
     close_sheet();
@@ -376,6 +371,16 @@ void FileDialog::cancel() {
     close_sheet();
     if (on_cancel) {
         on_cancel();
+    }
+}
+
+void FileDialog::load_icons() {
+    const Theme& t = theme();
+    if (folderIcon_.load_svg(INSTANTOS_ICONS_DIR "folder.svg", t.iconSize, t.iconSize)) {
+        folderIcon_.tint(t.kindFolder);
+    }
+    if (fileIcon_.load_svg(INSTANTOS_ICONS_DIR "file.svg", t.iconSize, t.iconSize)) {
+        fileIcon_.tint(t.kindFile);
     }
 }
 

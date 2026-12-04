@@ -381,19 +381,28 @@ void Canvas::text(int x, int baseline, const char* text, const Font& font, Color
     if (!font.valid() || !text || color.a == 0) {
         return;
     }
-    int penX = x + originX_;
+    // The pen moves in 1/64 px (Font's layout); each glyph is drawn from the
+    // bitmap rendered nearest its fraction of a pixel.
+    const int startX = x + originX_;
+    int pen = 0;
     int baselineY = baseline + originY_;
-    const int startPenX = penX;
-    for (std::size_t i = 0; text[i] != '\0'; ++i) {
-        const unsigned char ch = static_cast<unsigned char>(text[i]);
+    std::uint32_t previous = 0;
+    for (std::size_t i = 0; text[i] != '\0';) {
+        const std::uint32_t ch = Font::next_codepoint(text, &i);
         if (ch == '\n') {
-            penX = startPenX;
+            pen = 0;
+            previous = 0;
             baselineY += font.line_height();
             continue;
         }
-        const Font::Glyph& glyph = font.glyph(ch);
+        pen += font.kern64(previous, ch);
+        previous = ch;
+        int pixel = 0;
+        int phase = 0;
+        Font::pen_position(pen, &pixel, &phase);
+        const Font::Glyph& glyph = font.glyph_at(ch, phase);
         if (glyph.alpha && glyph.width > 0 && glyph.height > 0) {
-            const Rect box = { penX + glyph.xOffset, baselineY + glyph.yOffset, glyph.width, glyph.height };
+            const Rect box = { startX + pixel + glyph.xOffset, baselineY + glyph.yOffset, glyph.width, glyph.height };
             const Rect area = box.intersect(clip_);
             for (int y = area.y; y < area.bottom(); ++y) {
                 const std::uint8_t* coverage = &glyph.alpha[(y - box.y) * glyph.width - box.x];
@@ -406,7 +415,7 @@ void Canvas::text(int x, int baseline, const char* text, const Font& font, Color
                 }
             }
         }
-        penX += glyph.advance;
+        pen += font.advance64(ch);
     }
 }
 

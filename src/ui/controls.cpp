@@ -1,8 +1,13 @@
 #include <ui/controls.hpp>
+#include <instantos/paths.h>
 
 #include <cstring.hpp>
+#include <ui/clipboard.hpp>
 
 namespace ui {
+
+// A password field's dot (TextBox::set_password).
+constexpr int kPasswordDot = 10;
 
 namespace {
 
@@ -54,6 +59,18 @@ Control::~Control() {
     if (window_) {
         window_->forget(this);
     }
+}
+
+void Control::bring_to_front() {
+    Control* parent = parent_;
+    if (!parent || parent->lastChild_ == this) {
+        return;
+    }
+    (previous_ ? previous_->next_ : parent->firstChild_) = next_;
+    (next_ ? next_->previous_ : parent->lastChild_) = previous_;
+    next_ = nullptr;
+    attach(parent);
+    invalidate();
 }
 
 void Control::attach(Control* parent) {
@@ -254,12 +271,19 @@ void Control::paint_tree(Canvas& canvas) {
 void Control::paint(Canvas&) {
 }
 
+void Control::theme_changed_tree() {
+    theme_changed();
+    for (Control* child = firstChild_; child; child = child->next_) {
+        child->theme_changed_tree();
+    }
+}
+
 // ---- Panel, Label ------------------------------------------------------------
 
 void Panel::paint(Canvas& canvas) {
     const Rect all = { 0, 0, bounds().width, bounds().height };
     if (hasBackground_) {
-        canvas.fill(all, background_);
+        canvas.fill(all, token_ ? theme().*token_ : background_);
     }
     if (border_) {
         canvas.frame(all, theme().divider);
@@ -281,7 +305,7 @@ Label& Label::set_text(const char* text) {
 }
 
 void Label::paint(Canvas& canvas) {
-    const Color color = !enabled() ? theme().textDisabled : hasColor_ ? color_ : theme().text;
+    const Color color = !enabled() ? theme().textDisabled : !hasColor_ ? theme().text : token_ ? theme().*token_ : color_;
     canvas.text({ 0, 0, bounds().width, bounds().height }, text_, font_ ? *font_ : theme().font(), color, align_);
 }
 
@@ -317,42 +341,74 @@ void Button::click() {
 void Button::paint(Canvas& canvas) {
     const Theme& t = theme();
     const Rect all = { 0, 0, bounds().width, bounds().height };
-    const bool primary = window() && window()->default_button() == this;
+    const bool isDefault = window() && window()->default_button() == this;
+    const Style style = isDefault && style_ == Style::Standard ? Style::Primary : style_;
     const bool down = pressed_ && pressed_capture();
-    Color face = primary ? (hovered() ? t.accentHover : t.accent) : (hovered() ? t.faceHover : t.face);
-    if (down) {
-        face = primary ? t.accent : t.facePressed;
+    const bool over = hovered() || down;
+
+    Color face = {};
+    Color text = t.text;
+    bool fill = true;
+    bool outline = false;
+    switch (style) {
+    case Style::Primary:
+        face = down ? t.accentPressed : hovered() ? t.accentHover : t.accent;
+        text = t.accentText;
+        break;
+    case Style::Secondary:
+        face = down ? t.controlPressed : t.accentSoft;
+        text = t.accent;
+        break;
+    case Style::Danger:
+        face = over ? t.dangerSoft : t.window;
+        text = t.danger;
+        outline = true;
+        break;
+    case Style::Ghost:
+        face = down ? t.controlPressed : t.controlHover;
+        fill = over;
+        break;
+    case Style::Standard:
+        face = down ? t.controlPressed : hovered() ? t.controlHover : t.window;
+        outline = true;
+        break;
     }
     if (!enabled()) {
-        face = t.face;
+        face = t.subtle;
+        text = t.textDim;
+        fill = style != Style::Ghost;
+        outline = false;
     }
-    const bool bare = flat_ && !primary && (!enabled() || (!hovered() && !down));
-    if (!bare) {
+    if (fill) {
         canvas.fill_rounded(all, t.radius, face);
     }
-    if (!flat_ && (!primary || !enabled())) {
+    if (outline) {
         canvas.frame(all, t.border, 1, t.radius);
     }
-    if (focused()) {
-        canvas.frame(all, t.focus, 2, t.radius);
-    }
-    const Color text = !enabled() ? t.textDisabled : primary ? t.accentText : t.text;
+
+    const Font& font = t.fontMedium();
     const Image* icon = !enabled() && disabledIcon_ ? disabledIcon_ : icon_;
-    const int shift = down ? 1 : 0;
     if (icon && icon->valid() && text_[0] == '\0') {
-        canvas.image(*icon, Point { (all.width - icon->width()) / 2, (all.height - icon->height()) / 2 + shift });
+        canvas.image(*icon, Point { (all.width - icon->width()) / 2, (all.height - icon->height()) / 2 });
         return;
     }
-    Rect label = all.offset(0, shift);
     if (icon && icon->valid()) {
-        const int width = icon->width() + t.spacing / 2 + t.font().width(text_);
-        const int x = (all.width - width) / 2;
-        canvas.image(*icon, Point { x, (all.height - icon->height()) / 2 + shift });
-        label = { x + icon->width() + t.spacing / 2, shift, all.width - x - icon->width(), all.height };
-        canvas.text(label, text_, t.font(), text, AlignLeft | AlignMiddle);
+        // Icon and text from the padding (a toolbar's "New folder"), or
+        // centred when the button is wider than they need.
+        const int gap = t.spacing;
+        const int width = icon->width() + gap + font.width(text_);
+        const int x = width + 2 * t.padding + 4 >= all.width ? t.padding + 2 : (all.width - width) / 2;
+        canvas.image(*icon, Point { x, (all.height - icon->height()) / 2 });
+        const Rect label = { x + icon->width() + gap, 0, all.width - x - icon->width() - gap, all.height };
+        canvas.text(label, text_, font, text, AlignLeft | AlignMiddle);
         return;
     }
-    canvas.text(label, text_, t.font(), text, AlignCenter | AlignMiddle);
+    canvas.text(all, text_, font, text, AlignCenter | AlignMiddle);
+}
+
+Rect Button::focus_ring(int* radius) const {
+    *radius = theme().radius + 4;
+    return Rect { 0, 0, bounds().width, bounds().height }.inset(-4);
 }
 
 bool Button::key_down(const KeyEvent& key) {
@@ -422,24 +478,45 @@ CheckBox& CheckBox::set_checked(bool checked) {
     return *this;
 }
 
+namespace {
+
+// The box of a check box or the circle of a radio button.
+Rect mark_box(const Rect& bounds) {
+    const int size = theme().checkSize;
+    return { 0, (bounds.height - size) / 2, size, size };
+}
+
+void mark_label(Canvas& canvas, const Rect& bounds, const char* text, bool enabled) {
+    const Theme& t = theme();
+    const int x = t.checkSize + t.padding + 2;
+    canvas.text({ x, 0, bounds.width - x, bounds.height }, text, t.font(), enabled ? t.text : t.textDisabled);
+}
+
+}  // namespace
+
 void CheckBox::paint(Canvas& canvas) {
     const Theme& t = theme();
-    const int size = t.checkSize;
-    const Rect box = { 0, (bounds().height - size) / 2, size, size };
+    const Rect box = mark_box(bounds());
+    const int radius = 6;
     if (checked_) {
-        canvas.fill_rounded(box, 3, enabled() ? (hovered() ? t.accentHover : t.accent) : t.face);
+        const Color fill = !enabled() ? t.subtle : hovered() ? t.accentHover : t.accent;
+        canvas.fill_rounded(box, radius, fill);
+        // The check: a 16-unit glyph centred in the box.
         const Color mark = enabled() ? t.accentText : t.textDisabled;
-        canvas.line({ box.x + 4, box.y + 8 }, { box.x + 7, box.y + 11 }, mark, 2);
-        canvas.line({ box.x + 7, box.y + 11 }, { box.x + 12, box.y + 5 }, mark, 2);
+        const int x = box.x + (box.width - 16) / 2;
+        const int y = box.y + (box.height - 16) / 2;
+        canvas.line({ x + 3, y + 8 }, { x + 6, y + 11 }, mark, 2);
+        canvas.line({ x + 6, y + 11 }, { x + 13, y + 4 }, mark, 2);
     } else {
-        canvas.fill_rounded(box, 3, hovered() && enabled() ? t.faceHover : t.field);
-        canvas.frame(box, t.border, 1, 3);
+        canvas.fill_rounded(box, radius, hovered() && enabled() ? t.controlHover : t.window);
+        canvas.frame(box, enabled() ? t.borderControl : t.border, 1, radius);
     }
-    if (focused()) {
-        canvas.frame(box.inset(-2), t.focus, 2, 5);
-    }
-    canvas.text({ size + t.padding, 0, bounds().width - size - t.padding, bounds().height }, text_, t.font(),
-                enabled() ? t.text : t.textDisabled);
+    mark_label(canvas, bounds(), text_, enabled());
+}
+
+Rect CheckBox::focus_ring(int* radius) const {
+    *radius = 10;
+    return mark_box(bounds()).inset(-4);
 }
 
 bool CheckBox::key_down(const KeyEvent& key) {
@@ -454,6 +531,194 @@ void CheckBox::mouse_up(const MouseEvent& mouse) {
     if (mouse.button == MouseLeft &&
         Rect { 0, 0, bounds().width, bounds().height }.contains(mouse.x, mouse.y)) {
         set_checked(!checked_);
+    }
+}
+
+// ---- RadioButton -------------------------------------------------------------
+
+RadioButton::RadioButton(Window* window, const char* text) : Control(window) {
+    copy_text(text_, sizeof(text_), text);
+}
+
+RadioButton::RadioButton(Control* parent, const char* text) : Control(parent) {
+    copy_text(text_, sizeof(text_), text);
+}
+
+RadioButton& RadioButton::set_text(const char* text) {
+    copy_text(text_, sizeof(text_), text);
+    invalidate();
+    return *this;
+}
+
+RadioButton& RadioButton::set_checked(bool checked) {
+    if (checked == checked_) {
+        return *this;
+    }
+    checked_ = checked;
+    invalidate();
+    if (checked && parent()) {
+        // Its siblings of the same kind let go.
+        for (Control* other = parent()->first_child(); other; other = other->next_sibling()) {
+            if (other != this && other->is_radio()) {
+                static_cast<RadioButton*>(other)->set_checked(false);
+            }
+        }
+    }
+    if (on_change) {
+        on_change(checked);
+    }
+    return *this;
+}
+
+void RadioButton::choose() {
+    set_checked(true);
+}
+
+void RadioButton::paint(Canvas& canvas) {
+    const Theme& t = theme();
+    const Rect box = mark_box(bounds());
+    const int r = box.width / 2;
+    canvas.fill_rounded(box, r, hovered() && enabled() && !checked_ ? t.controlHover : t.window);
+    if (checked_) {
+        canvas.frame(box, enabled() ? t.accent : t.border, 2, r);
+        const Rect dot = { box.x + 5, box.y + 5, box.width - 10, box.height - 10 };
+        canvas.fill_rounded(dot, dot.width / 2, enabled() ? (hovered() ? t.accentHover : t.accent) : t.textDisabled);
+    } else {
+        canvas.frame(box, enabled() ? t.borderControl : t.border, 1, r);
+    }
+    mark_label(canvas, bounds(), text_, enabled());
+}
+
+Rect RadioButton::focus_ring(int* radius) const {
+    const Rect ring = mark_box(bounds()).inset(-4);
+    *radius = ring.width / 2;
+    return ring;
+}
+
+bool RadioButton::key_down(const KeyEvent& key) {
+    if (key.ctrl() || key.alt()) {
+        return false;
+    }
+    if (key.key == std::KeySpace) {
+        choose();
+        return true;
+    }
+    const bool back = key.key == std::KeyUp || key.key == std::KeyLeft;
+    const bool forward = key.key == std::KeyDown || key.key == std::KeyRight;
+    if ((!back && !forward) || !parent()) {
+        return false;
+    }
+    // The next (or previous) radio button of the group, round the end.
+    Control* first = nullptr;
+    Control* last = nullptr;
+    Control* before = nullptr;
+    Control* after = nullptr;
+    bool passed = false;
+    for (Control* c = parent()->first_child(); c; c = c->next_sibling()) {
+        if (!c->is_radio() || !c->visible() || !c->enabled()) {
+            continue;
+        }
+        if (!first) {
+            first = c;
+        }
+        last = c;
+        if (c == this) {
+            passed = true;
+        } else if (!passed) {
+            before = c;
+        } else if (!after) {
+            after = c;
+        }
+    }
+    Control* found = forward ? (after ? after : first) : (before ? before : last);
+    if (found && found != this) {
+        auto* radio = static_cast<RadioButton*>(found);
+        radio->focus();
+        radio->choose();
+    }
+    return true;
+}
+
+void RadioButton::mouse_up(const MouseEvent& mouse) {
+    if (mouse.button == MouseLeft &&
+        Rect { 0, 0, bounds().width, bounds().height }.contains(mouse.x, mouse.y)) {
+        choose();
+    }
+}
+
+// ---- Switch ------------------------------------------------------------------
+
+Switch::Switch(Window* window, const char* text) : Control(window) {
+    copy_text(text_, sizeof(text_), text);
+}
+
+Switch::Switch(Control* parent, const char* text) : Control(parent) {
+    copy_text(text_, sizeof(text_), text);
+}
+
+Switch& Switch::set_text(const char* text) {
+    copy_text(text_, sizeof(text_), text);
+    invalidate();
+    return *this;
+}
+
+Switch& Switch::set_on(bool on) {
+    if (on != on_) {
+        on_ = on;
+        invalidate();
+        if (on_change) {
+            on_change(on);
+        }
+    }
+    return *this;
+}
+
+Rect Switch::track() const {
+    constexpr int kWidth = 44;
+    constexpr int kHeight = 26;
+    const int x = text_[0] ? bounds().width - kWidth : 0;
+    return { x, (bounds().height - kHeight) / 2, kWidth, kHeight };
+}
+
+void Switch::paint(Canvas& canvas) {
+    const Theme& t = theme();
+    const Rect tr = track();
+    const int r = tr.height / 2;
+    if (on_) {
+        canvas.fill_rounded(tr, r, !enabled() ? t.subtle : hovered() ? t.accentHover : t.accent);
+    } else {
+        canvas.fill_rounded(tr, r, hovered() && enabled() ? t.controlHover : t.subtle);
+        if (enabled()) {
+            canvas.frame(tr, t.borderControl, 1, r);
+        }
+    }
+    constexpr int kThumb = 20;
+    const int inset = (tr.height - kThumb) / 2;
+    const Rect thumb = { on_ ? tr.right() - inset - kThumb : tr.x + inset, tr.y + inset, kThumb, kThumb };
+    canvas.fill_rounded(thumb, kThumb / 2, on_ || !enabled() ? t.window : t.textDim);
+    if (text_[0]) {
+        canvas.text({ 0, 0, tr.x - t.padding, bounds().height }, text_, t.font(), enabled() ? t.text : t.textDisabled);
+    }
+}
+
+Rect Switch::focus_ring(int* radius) const {
+    const Rect ring = track().inset(-4);
+    *radius = ring.height / 2;
+    return ring;
+}
+
+bool Switch::key_down(const KeyEvent& key) {
+    if (key.key == std::KeySpace && !key.ctrl() && !key.alt()) {
+        set_on(!on_);
+        return true;
+    }
+    return false;
+}
+
+void Switch::mouse_up(const MouseEvent& mouse) {
+    if (mouse.button == MouseLeft &&
+        Rect { 0, 0, bounds().width, bounds().height }.contains(mouse.x, mouse.y)) {
+        set_on(!on_);
     }
 }
 
@@ -487,8 +752,18 @@ void TextBox::paint(Canvas& canvas) {
     const Theme& t = theme();
     const Font& font = t.font();
     const Rect all = { 0, 0, bounds().width, bounds().height };
-    canvas.fill_rounded(all, t.fieldRadius, t.field);
-    canvas.frame(all, focused() ? t.focus : t.border, 1, t.fieldRadius);
+    // Aster's field: the canvas colour inside a 3:1 border, 2 px of the
+    // accent while typing (the danger colour when wrong); a toolbar field
+    // is the subtle fill alone until it has the focus.
+    const bool typing = focused();
+    canvas.fill_rounded(all, t.radius, filled_ && !typing ? t.subtle : t.field);
+    if (error_) {
+        canvas.frame(all, t.danger, 2, t.radius);
+    } else if (typing) {
+        canvas.frame(all, t.focus, 2, t.radius);
+    } else if (!filled_) {
+        canvas.frame(all, enabled() ? t.borderControl : t.border, 1, t.radius);
+    }
 
     const int left = text_left();
     if (icon_ && icon_->valid()) {
@@ -505,13 +780,36 @@ void TextBox::paint(Canvas& canvas) {
     if (focused() && caret_ != anchor_) {
         const std::size_t from = caret_ < anchor_ ? caret_ : anchor_;
         const std::size_t to = caret_ < anchor_ ? anchor_ : caret_;
-        const int left = x0 + font.width(text_, from);
-        text.fill({ left, top, font.width(text_ + from, to - from), font.line_height() }, t.selection);
+        const int left = x0 + x_of(from);
+        text.fill({ left, top, x_of(to) - x_of(from), font.line_height() }, t.selection);
     }
-    text.text(x0, top + font.ascent(), text_, font, enabled() ? t.text : t.textDisabled);
+    if (password_) {
+        // A dot a character (whole UTF-8 characters).
+        const int cy = top + font.line_height() / 2;
+        int n = 0;
+        for (std::size_t i = 0; i < length_; ++i) {
+            if ((static_cast<unsigned char>(text_[i]) & 0xC0) != 0x80) {
+                text.fill_circle({ x0 + n * kPasswordDot + kPasswordDot / 2, cy }, 3, enabled() ? t.text : t.textDisabled);
+                ++n;
+            }
+        }
+    } else {
+        text.text(x0, top + font.ascent(), text_, font, enabled() ? t.text : t.textDisabled);
+    }
     if (focused()) {
-        text.fill({ x0 + font.width(text_, caret_), top, 1, font.line_height() }, t.text);
+        text.fill({ x0 + x_of(caret_), top, 1, font.line_height() }, t.accent);
     }
+}
+
+int TextBox::x_of(std::size_t index) const {
+    if (!password_) {
+        return theme().font().width(text_, index);
+    }
+    int n = 0;
+    for (std::size_t i = 0; i < index && i < length_; ++i) {
+        if ((static_cast<unsigned char>(text_[i]) & 0xC0) != 0x80) ++n;
+    }
+    return n * kPasswordDot;
 }
 
 int TextBox::text_left() const {
@@ -520,21 +818,39 @@ int TextBox::text_left() const {
 }
 
 std::size_t TextBox::index_at(int x) const {
+    if (password_) {
+        const int along = x - (text_left() - scroll_);
+        int n = along > 0 ? (along + kPasswordDot / 2) / kPasswordDot : 0;
+        for (std::size_t i = 0; i < length_; ++i) {
+            if ((static_cast<unsigned char>(text_[i]) & 0xC0) != 0x80) {
+                if (n == 0) return i;
+                --n;
+            }
+        }
+        return length_;
+    }
     const Font& font = theme().font();
-    int pen = text_left() - scroll_;
-    for (std::size_t i = 0; i < length_; ++i) {
-        const int advance = font.glyph(static_cast<unsigned char>(text_[i])).advance;
-        if (x < pen + advance / 2) {
-            return i;
+    const int left64 = (text_left() - scroll_) * 64;
+    const int at64 = x * 64;
+    int pen = 0;
+    std::uint32_t previous = 0;
+    for (std::size_t i = 0; i < length_;) {
+        const std::size_t start = i;
+        const std::uint32_t cp = Font::next_codepoint(text_, &i);
+        pen += font.kern64(previous, cp);
+        const int advance = font.advance64(cp);
+        if (at64 < left64 + pen + advance / 2) {
+            return start;
         }
         pen += advance;
+        previous = cp;
     }
     return length_;
 }
 
 void TextBox::keep_caret_visible() {
     const int width = bounds().width - text_left() - theme().padding;
-    const int caretX = theme().font().width(text_, caret_);
+    const int caretX = x_of(caret_);
     if (caretX - scroll_ > width - 1) {
         scroll_ = caretX - width + 1;
     }
@@ -642,6 +958,35 @@ bool TextBox::key_down(const KeyEvent& key) {
             return true;
         }
         return false;
+    case std::KeyC:
+    case std::KeyX:
+        if (key.ctrl()) {
+            if (selecting && !password_) {
+                const std::size_t from = caret_ < anchor_ ? caret_ : anchor_;
+                const std::size_t to = caret_ < anchor_ ? anchor_ : caret_;
+                clipboard_set(text_ + from, to - from);
+                if (key.key == std::KeyX) {
+                    erase_selection();
+                    changed();
+                }
+            }
+            return true;
+        }
+        return false;
+    case std::KeyV:
+        if (key.ctrl()) {
+            // One line: what a newline or a control character stands for is a space.
+            char line[kMaxLength + 1];
+            std::size_t n = 0;
+            for (const char* from = clipboard_text(); *from && n < kMaxLength; ++from) {
+                line[n++] = static_cast<unsigned char>(*from) < 32 ? ' ' : *from;
+            }
+            line[n] = '\0';
+            insert(line);
+            changed();
+            return true;
+        }
+        return false;
     case std::KeyEnter:
     case std::KeypadEnter:
         if (on_enter) {
@@ -655,13 +1000,33 @@ bool TextBox::key_down(const KeyEvent& key) {
 }
 
 bool TextBox::char_typed(const char* text) {
+    justSelected_ = false;
     insert(text);
     changed();
     return true;
 }
 
+void TextBox::focus_changed(bool focused) {
+    if (selectOnFocus_) {
+        if (focused) {
+            select_all();
+        } else {
+            anchor_ = caret_;
+        }
+        justSelected_ = focused;
+    }
+    invalidate();
+    if (on_focus_change) {
+        on_focus_change(focused);
+    }
+}
+
 void TextBox::mouse_down(const MouseEvent& mouse) {
     if (mouse.button != MouseLeft) {
+        return;
+    }
+    if (justSelected_) {
+        justSelected_ = false;
         return;
     }
     if (mouse.clicks >= 2) {
@@ -850,6 +1215,14 @@ ListBox& ListBox::set_selected(int row) {
     return *this;
 }
 
+ListBox& ListBox::clear_selection() {
+    if (selected_ != -1) {
+        selected_ = -1;
+        invalidate();
+    }
+    return *this;
+}
+
 void ListBox::ensure_visible(int row) {
     if (row < top_) {
         set_top(row);
@@ -884,18 +1257,22 @@ void ListBox::paint(Canvas& canvas) {
         const Rect row = { 1, 1 + r * t.rowHeight, rowWidth, t.rowHeight };
         const bool selected = index == selected_;
         if (selected) {
-            const Rect band = { row.x + t.padding, row.y + 1, row.width - 2 * t.padding, row.height - 2 };
-            rows.fill_rounded(band, t.radius, sidebar_ ? t.selectionSide : focused() ? t.selection : t.face);
+            // The soft accent, with the marker while the list has the focus;
+            // grey without it. A sidebar's item stays in the accent.
+            const Rect band = { row.x + t.padding, row.y, row.width - 2 * t.padding, row.height };
+            const bool active = focused() || sidebar_;
+            rows.fill_rounded(band, t.rowRadius, active ? t.selection : t.subtle);
             if (focused() && !sidebar_) {
-                rows.fill_rounded({ band.x, band.y + (band.height - 16) / 2, 3, 16 }, 2, t.accentLight);
+                rows.fill_rounded({ band.x, band.y + (band.height - 16) / 2, 3, 16 }, 2, t.selectionMarker);
             }
         }
         if (draw_row) {
             draw_row(rows, index, row, selected);
         } else if (row_text) {
             const int x = row.x + 2 * t.padding + 4;
+            const Color colour = selected && sidebar_ ? t.accent : selected ? t.selectionText : t.text;
             rows.text({ x, row.y, row.right() - x - t.padding, row.height }, row_text(index),
-                      selected ? t.fontMedium() : t.font(), selected && focused() ? t.selectionText : t.text);
+                      selected ? t.fontMedium() : t.font(), colour);
         }
     }
 }
@@ -992,6 +1369,526 @@ void ImageView::paint(Canvas& canvas) {
         scaled_.scaled_from(*image_, dest.width, dest.height);
     }
     canvas.image(scaled_, Point { dest.x, dest.y });
+}
+
+// ---- ScrollView ----------------------------------------------------------------
+
+namespace {
+constexpr int kScrollStep = 48;       // px per wheel notch
+constexpr int kScrollBarWidth = 10;
+}
+
+ScrollView::ScrollView(Window* window) : Control(window), content_(this), bar_(this, true) {
+    bar_.set_visible(false);
+    bar_.on_scroll = [this](int value) { scroll_to(value); };
+}
+
+ScrollView::ScrollView(Control* parent) : Control(parent), content_(this), bar_(this, true) {
+    bar_.set_visible(false);
+    bar_.on_scroll = [this](int value) { scroll_to(value); };
+}
+
+int ScrollView::max_scroll() const {
+    const int room = contentHeight_ - bounds().height;
+    return room > 0 ? room : 0;
+}
+
+ScrollView& ScrollView::set_content_height(int height) {
+    contentHeight_ = height > 0 ? height : 0;
+    if (scroll_ > max_scroll()) {
+        scroll_ = max_scroll();
+    }
+    place();
+    return *this;
+}
+
+ScrollView& ScrollView::scroll_to(int y) {
+    if (y > max_scroll()) y = max_scroll();
+    if (y < 0) y = 0;
+    if (y != scroll_) {
+        scroll_ = y;
+        place();
+        invalidate();
+        if (on_scroll) {
+            on_scroll(scroll_);
+        }
+    }
+    return *this;
+}
+
+void ScrollView::ensure_visible(const Rect& rect) {
+    const int height = bounds().height;
+    if (rect.y < scroll_) {
+        scroll_to(rect.y);
+    } else if (rect.bottom() > scroll_ + height) {
+        scroll_to(rect.height > height ? rect.y : rect.bottom() - height);
+    }
+}
+
+void ScrollView::place() {
+    const int width = bounds().width;
+    const int height = bounds().height;
+    const Rect content = { 0, -scroll_, width, contentHeight_ > height ? contentHeight_ : height };
+    if (content.width != content_.bounds().width || content.height != content_.bounds().height ||
+        content.y != content_.bounds().y) {
+        content_.set_bounds(content);
+    }
+    const bool scrolls = contentHeight_ > height;
+    bar_.set_visible(scrolls);
+    if (scrolls) {
+        bar_.set_bounds({ width - kScrollBarWidth - 2, 2, kScrollBarWidth, height - 4 });
+        bar_.set_range(contentHeight_, height);
+        bar_.set_value(scroll_);
+    }
+}
+
+void ScrollView::resized() {
+    if (scroll_ > max_scroll()) {
+        scroll_ = max_scroll();
+    }
+    place();
+}
+
+bool ScrollView::wheel(int delta) {
+    if (max_scroll() == 0) {
+        return false;
+    }
+    scroll_to(scroll_ - delta * kScrollStep);
+    return true;
+}
+
+void ScrollView::child_focused(Control* control) {
+    // Where the control is in the content.
+    Rect at = control->bounds();
+    for (const Control* up = control->parent(); up && up != &content_; up = up->parent()) {
+        at = at.offset(up->bounds().x, up->bounds().y);
+    }
+    ensure_visible({ at.x, at.y - 8, at.width, at.height + 16 });
+}
+
+// ---- Slider ----------------------------------------------------------------------
+
+namespace {
+constexpr int kSliderThumb = 18;
+}
+
+Slider::Slider(Window* window) : Control(window) {}
+Slider::Slider(Control* parent) : Control(parent) {}
+
+Slider& Slider::set_range(int minimum, int maximum) {
+    minimum_ = minimum;
+    maximum_ = maximum > minimum ? maximum : minimum + 1;
+    return set_value(value_);
+}
+
+Slider& Slider::set_value(int value) {
+    if (value < minimum_) value = minimum_;
+    if (value > maximum_) value = maximum_;
+    if (value != value_) {
+        value_ = value;
+        invalidate();
+    }
+    return *this;
+}
+
+int Slider::thumb_x() const {
+    const int room = bounds().width - kSliderThumb;
+    return kSliderThumb / 2 + (room > 0 ? room * (value_ - minimum_) / (maximum_ - minimum_) : 0);
+}
+
+int Slider::value_at(int x) const {
+    const int room = bounds().width - kSliderThumb;
+    if (room <= 0) {
+        return minimum_;
+    }
+    int along = x - kSliderThumb / 2;
+    if (along < 0) along = 0;
+    if (along > room) along = room;
+    int value = minimum_ + (along * (maximum_ - minimum_) + room / 2) / room;
+    value = minimum_ + ((value - minimum_ + step_ / 2) / step_) * step_;
+    return value > maximum_ ? maximum_ : value;
+}
+
+void Slider::change(int value, bool release) {
+    const int before = value_;
+    set_value(value);
+    if (value_ != before && on_change) {
+        on_change(value_);
+    }
+    if (release && on_release) {
+        on_release(value_);
+    }
+}
+
+void Slider::paint(Canvas& canvas) {
+    const Theme& t = theme();
+    const int h = bounds().height;
+    const int cy = h / 2;
+    const int x = thumb_x();
+    const int left = kSliderThumb / 2;
+    const int right = bounds().width - kSliderThumb / 2;
+    const Color fill = !enabled() ? t.textDisabled : hovered() || dragging_ ? t.accentHover : t.accent;
+    // The rest of the track: a light bar with the control edge; the part
+    // before the thumb in the accent.
+    canvas.fill_rounded({ left, cy - 3, right - left, 6 }, 3, t.subtle);
+    canvas.frame({ left, cy - 3, right - left, 6 }, t.border, 1, 3);
+    if (x > left) {
+        canvas.fill_rounded({ left, cy - 2, x - left, 4 }, 2, fill);
+    }
+    canvas.fill_circle({ x, cy }, kSliderThumb / 2, t.window);
+    canvas.fill_circle({ x, cy }, kSliderThumb / 2 - 3, fill);
+    if (enabled()) {
+        canvas.frame({ x - kSliderThumb / 2, cy - kSliderThumb / 2, kSliderThumb, kSliderThumb }, t.border, 1,
+                     kSliderThumb / 2);
+    }
+}
+
+Rect Slider::focus_ring(int* radius) const {
+    *radius = (kSliderThumb + 8) / 2;
+    const int x = thumb_x();
+    const int cy = bounds().height / 2;
+    return { x - kSliderThumb / 2 - 4, cy - kSliderThumb / 2 - 4, kSliderThumb + 8, kSliderThumb + 8 };
+}
+
+bool Slider::key_down(const KeyEvent& key) {
+    if (key.ctrl() || key.alt()) {
+        return false;
+    }
+    int to = value_;
+    switch (key.key) {
+    case std::KeyLeft:
+    case std::KeyDown: to -= step_; break;
+    case std::KeyRight:
+    case std::KeyUp: to += step_; break;
+    case std::KeyPageDown: to -= step_ * 10; break;
+    case std::KeyPageUp: to += step_ * 10; break;
+    case std::KeyHome: to = minimum_; break;
+    case std::KeyEnd: to = maximum_; break;
+    default: return false;
+    }
+    window()->invalidate(window_rect().inset(-8));   // the focus ring moves with the thumb
+    change(to, true);
+    window()->invalidate(window_rect().inset(-8));
+    return true;
+}
+
+void Slider::mouse_down(const MouseEvent& mouse) {
+    if (mouse.button != MouseLeft) {
+        return;
+    }
+    dragging_ = true;
+    change(value_at(mouse.x), false);
+}
+
+void Slider::mouse_move(const MouseEvent& mouse) {
+    if (dragging_ && (mouse.buttons & MouseLeft)) {
+        change(value_at(mouse.x), false);
+    }
+}
+
+void Slider::mouse_up(const MouseEvent& mouse) {
+    if (dragging_ && mouse.button == MouseLeft) {
+        dragging_ = false;
+        invalidate();
+        if (on_release) {
+            on_release(value_);
+        }
+    }
+}
+
+bool Slider::wheel(int delta) {
+    if (!enabled()) {
+        return false;
+    }
+    change(value_ + (delta > 0 ? step_ : -step_), true);
+    return true;
+}
+
+// ---- Select ----------------------------------------------------------------------
+
+namespace {
+constexpr int kSelectRow = 36;
+constexpr int kSelectPad = 4;
+constexpr int kSelectMaxRows = 8;
+
+const Image& chevron_down() {
+    static Image image;
+    static std::uint32_t made = 0;   // the theme's generation it was tinted in
+    if (made != theme_generation()) {
+        made = theme_generation();
+        if (image.load_svg(INSTANTOS_ICONS_DIR "chevron-down.svg", 16, 16)) {
+            image.tint(theme().textDim);
+        }
+    }
+    return image;
+}
+}  // namespace
+
+// The open list: a popup of the window's (Window::open_popup).
+class SelectList : public Control {
+public:
+    SelectList(Window* window, Select* owner) : Control(window), owner_(owner) {}
+
+    void show() {
+        const Rect field = owner_->window_rect();
+        const int rows = owner_->count_ < kSelectMaxRows ? owner_->count_ : kSelectMaxRows;
+        const int height = rows * kSelectRow + 2 * kSelectPad;
+        const Size client = window()->client_size();
+        int y = field.bottom() + 4;
+        if (y + height > client.height - 4 && field.y - 4 - height >= 4) {
+            y = field.y - 4 - height;   // no room below: above the field
+        }
+        hot_ = owner_->selected_ >= 0 ? owner_->selected_ : 0;
+        top_ = 0;
+        keep_visible();
+        set_bounds({ field.x, y, field.width, height });
+        window()->open_popup(this);
+    }
+
+protected:
+    void paint(Canvas& canvas) override {
+        const Theme& t = theme();
+        const Rect all = { 0, 0, bounds().width, bounds().height };
+        canvas.fill_rounded(all, t.radius, t.window);
+        canvas.frame(all, t.border, 1, t.radius);
+        const int rows = visible_rows();
+        for (int v = 0; v < rows; ++v) {
+            const int i = top_ + v;
+            if (i >= owner_->count_) break;
+            const Rect row = { kSelectPad, kSelectPad + v * kSelectRow, bounds().width - 2 * kSelectPad, kSelectRow };
+            if (i == owner_->selected_) {
+                canvas.fill_rounded(row, t.rowRadius, t.selection);
+                canvas.fill_rounded({ row.x, row.y + (row.height - 16) / 2, 3, 16 }, 2, t.selectionMarker);
+            } else if (i == hot_) {
+                canvas.fill_rounded(row, t.rowRadius, t.controlHover);
+            }
+            canvas.text({ row.x + 12, row.y, row.width - 20, row.height }, owner_->items_[i],
+                        i == owner_->selected_ ? t.fontMedium() : t.font(), t.text);
+        }
+        if (owner_->count_ > rows) {
+            const int track = bounds().height - 2 * kSelectPad;
+            const int thumb = track * rows / owner_->count_;
+            const int at = kSelectPad + (track - thumb) * top_ / (owner_->count_ - rows);
+            canvas.fill_rounded({ bounds().width - 6, at, 3, thumb }, 2, t.thumb);
+        }
+    }
+
+    bool key_down(const KeyEvent& key) override {
+        switch (key.key) {
+        case std::KeyEscape:
+        case std::KeyTab:
+            window()->close_popup();
+            return true;
+        case std::KeyUp: move(-1); return true;
+        case std::KeyDown: move(1); return true;
+        case std::KeyPageUp: move(-kSelectMaxRows); return true;
+        case std::KeyPageDown: move(kSelectMaxRows); return true;
+        case std::KeyHome: move(-owner_->count_); return true;
+        case std::KeyEnd: move(owner_->count_); return true;
+        case std::KeyEnter:
+        case std::KeypadEnter:
+        case std::KeySpace:
+            pick(hot_);
+            return true;
+        default:
+            break;
+        }
+        return false;
+    }
+
+    bool char_typed(const char* text) override {
+        // A letter: the next choice starting with it.
+        const char c = text[0] >= 'A' && text[0] <= 'Z' ? static_cast<char>(text[0] - 'A' + 'a') : text[0];
+        for (int k = 1; k <= owner_->count_; ++k) {
+            const int i = (hot_ + k) % owner_->count_;
+            char first = owner_->items_[i][0];
+            if (first >= 'A' && first <= 'Z') first = static_cast<char>(first - 'A' + 'a');
+            if (first == c) {
+                hot_ = i;
+                keep_visible();
+                invalidate();
+                return true;
+            }
+        }
+        return true;
+    }
+
+    void mouse_move(const MouseEvent& mouse) override {
+        const int i = row_at(mouse.y);
+        if (i >= 0 && i != hot_) {
+            hot_ = i;
+            invalidate();
+        }
+    }
+
+    void mouse_up(const MouseEvent& mouse) override {
+        if (mouse.button == MouseLeft) {
+            const int i = row_at(mouse.y);
+            if (i >= 0) pick(i);
+        }
+    }
+
+    bool wheel(int delta) override {
+        const int rows = visible_rows();
+        int top = top_ - delta;
+        if (top > owner_->count_ - rows) top = owner_->count_ - rows;
+        if (top < 0) top = 0;
+        if (top != top_) {
+            top_ = top;
+            invalidate();
+        }
+        return true;
+    }
+
+    bool focusable() const override { return true; }
+
+    void popup_closed() override { owner_->invalidate(); }
+
+private:
+    int visible_rows() const {
+        return owner_->count_ < kSelectMaxRows ? owner_->count_ : kSelectMaxRows;
+    }
+    int row_at(int y) const {
+        const int v = (y - kSelectPad) / kSelectRow;
+        const int i = top_ + v;
+        return y >= kSelectPad && v < visible_rows() && i < owner_->count_ ? i : -1;
+    }
+    void keep_visible() {
+        const int rows = visible_rows();
+        if (hot_ < top_) top_ = hot_;
+        if (hot_ >= top_ + rows) top_ = hot_ - rows + 1;
+    }
+    void move(int by) {
+        int to = hot_ + by;
+        if (to < 0) to = 0;
+        if (to >= owner_->count_) to = owner_->count_ - 1;
+        hot_ = to;
+        keep_visible();
+        invalidate();
+    }
+    void pick(int index) {
+        Select* owner = owner_;
+        window()->close_popup();
+        owner->choose(index);
+    }
+
+    Select* owner_;
+    int hot_ = 0;
+    int top_ = 0;
+};
+
+Select::Select(Window* window) : Control(window) {}
+Select::Select(Control* parent) : Control(parent) {}
+
+Select::~Select() {
+    delete list_;
+}
+
+Select& Select::clear() {
+    count_ = 0;
+    selected_ = -1;
+    invalidate();
+    return *this;
+}
+
+Select& Select::add(const char* text) {
+    if (count_ < kMaxItems) {
+        copy_text(items_[count_++], sizeof(items_[0]), text);
+    }
+    invalidate();
+    return *this;
+}
+
+Select& Select::set_selected(int index) {
+    selected_ = index >= 0 && index < count_ ? index : -1;
+    invalidate();
+    return *this;
+}
+
+Select& Select::set_placeholder(const char* text) {
+    copy_text(placeholder_, sizeof(placeholder_), text);
+    invalidate();
+    return *this;
+}
+
+bool Select::is_open() const {
+    return list_ && window() && window()->popup() == list_;
+}
+
+void Select::open() {
+    if (count_ == 0 || !enabled()) {
+        return;
+    }
+    if (!list_) {
+        list_ = new SelectList(window(), this);
+        list_->set_visible(false);
+    }
+    list_->show();
+}
+
+void Select::choose(int index) {
+    if (index < 0 || index >= count_) {
+        return;
+    }
+    const bool changed = index != selected_;
+    selected_ = index;
+    invalidate();
+    if (changed && on_change) {
+        on_change(index);
+    }
+}
+
+void Select::paint(Canvas& canvas) {
+    const Theme& t = theme();
+    const Rect all = { 0, 0, bounds().width, bounds().height };
+    const bool on = enabled();
+    canvas.fill_rounded(all, t.radius, on && hovered() ? t.canvas : t.window);
+    canvas.frame(all, is_open() ? t.accent : on ? t.borderControl : t.border, is_open() ? 2 : 1, t.radius);
+    const char* label = selected_ >= 0 ? items_[selected_] : placeholder_;
+    canvas.text({ 12, 0, bounds().width - 44, bounds().height }, label, t.font(),
+                !on ? t.textDisabled : selected_ >= 0 ? t.text : t.textDim);
+    const Image& chevron = chevron_down();
+    if (chevron.valid()) {
+        canvas.image(chevron, Point { bounds().width - 28, (bounds().height - 16) / 2 });
+    }
+}
+
+Rect Select::focus_ring(int* radius) const {
+    *radius = theme().radius + 4;
+    return Rect { 0, 0, bounds().width, bounds().height }.inset(-4);
+}
+
+bool Select::key_down(const KeyEvent& key) {
+    if (key.ctrl()) {
+        return false;
+    }
+    if (key.key == std::KeyEnter || key.key == std::KeypadEnter || key.key == std::KeySpace ||
+        (key.alt() && key.key == std::KeyDown)) {
+        open();
+        return true;
+    }
+    if (key.alt()) {
+        return false;
+    }
+    if (key.key == std::KeyUp && selected_ > 0) {
+        choose(selected_ - 1);
+        return true;
+    }
+    if (key.key == std::KeyDown && selected_ + 1 < count_) {
+        choose(selected_ + 1);
+        return true;
+    }
+    return false;
+}
+
+void Select::mouse_down(const MouseEvent& mouse) {
+    if (mouse.button == MouseLeft) {
+        if (is_open()) {
+            window()->close_popup();
+        } else {
+            open();
+        }
+    }
 }
 
 }  // namespace ui

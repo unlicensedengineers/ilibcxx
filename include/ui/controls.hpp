@@ -114,10 +114,17 @@ public:
     Rect window_rect() const;
     Window* window() const { return window_; }
     Control* parent() const { return parent_; }
+    Control* first_child() const { return firstChild_; }
+    Control* next_sibling() const { return next_; }
+    // A RadioButton (its group is its siblings).
+    virtual bool is_radio() const { return false; }
 
     // Places the children (anchors and docking) in this control's size; the
     // window does it on every resize.
     void layout();
+    // Puts it last among its parent's children: drawn over its siblings and
+    // hit before them.
+    void bring_to_front();
 
 protected:
     // Paints the control at (0,0)..(width,height) of the canvas.
@@ -133,8 +140,21 @@ protected:
     virtual bool wheel(int delta) { (void)delta; return false; }
     virtual void focus_changed(bool focused) { (void)focused; }
     virtual bool focusable() const { return false; }
+    // Where the window draws the focus ring while the keyboard moves the
+    // focus (in the control's coordinates; it may reach past the bounds),
+    // and its corner radius. Empty: the control shows focus itself.
+    virtual Rect focus_ring(int* radius) const { (void)radius; return {}; }
     // The control's size changed (it may place its own parts).
     virtual void resized() {}
+    // A control inside this one took the keyboard focus (a scrolling area
+    // brings it into view).
+    virtual void child_focused(Control* control) { (void)control; }
+    // This control was the window's popup (Window::open_popup) and is closed.
+    virtual void popup_closed() {}
+    // The theme was read again (light/dark changed): remake whatever was
+    // made from its colours (a tinted icon, a scaled copy). The window
+    // repaints everything afterwards.
+    virtual void theme_changed() {}
 
     bool hovered() const;
     bool pressed_capture() const;
@@ -144,6 +164,7 @@ private:
 
     void attach(Control* parent);
     Control* hit(int x, int y);
+    void theme_changed_tree();
     void paint_tree(Canvas& canvas);
     void apply_anchor(const Size& parent);
     void record_anchor();
@@ -170,7 +191,9 @@ private:
 class Panel : public Control {
 public:
     using Control::Control;
-    Panel& set_background(Color color) { background_ = color; hasBackground_ = true; invalidate(); return *this; }
+    Panel& set_background(Color color) { background_ = color; token_ = nullptr; hasBackground_ = true; invalidate(); return *this; }
+    // A theme colour (&Theme::panel): follows a change of theme.
+    Panel& set_background(ThemeColor token) { token_ = token; hasBackground_ = true; invalidate(); return *this; }
     Panel& set_border(bool border) { border_ = border; invalidate(); return *this; }
 
 protected:
@@ -178,6 +201,7 @@ protected:
 
 private:
     Color background_ = {};
+    ThemeColor token_ = nullptr;
     bool hasBackground_ = false;
     bool border_ = false;
 };
@@ -190,7 +214,9 @@ public:
     Label& set_text(const char* text);
     const char* text() const { return text_; }
     Label& set_align(std::uint32_t align) { align_ = align; invalidate(); return *this; }
-    Label& set_color(Color color) { color_ = color; hasColor_ = true; invalidate(); return *this; }
+    Label& set_color(Color color) { color_ = color; token_ = nullptr; hasColor_ = true; invalidate(); return *this; }
+    // A theme colour (&Theme::textDim): follows a change of theme.
+    Label& set_color(ThemeColor token) { token_ = token; hasColor_ = true; invalidate(); return *this; }
     // One of the theme's fonts (theme().fontLabel() ...); the body font by default.
     Label& set_font(const Font* font) { font_ = font; invalidate(); return *this; }
 
@@ -201,6 +227,7 @@ private:
     char text_[160] = {};
     std::uint32_t align_ = AlignLeft | AlignMiddle;
     Color color_ = {};
+    ThemeColor token_ = nullptr;
     bool hasColor_ = false;
     const Font* font_ = nullptr;
 };
@@ -214,8 +241,15 @@ public:
     // An icon, drawn left of the text (or alone, centred); `disabled` is the
     // one shown while the button is disabled. Not copied: they must outlive it.
     Button& set_icon(const Image* icon, const Image* disabled = nullptr);
+    // How it looks (Aster's buttons). Standard: an outline that fills when
+    // pointed at; Primary: the accent (the window's default button always
+    // is); Secondary: the soft accent; Ghost: nothing until pointed at, as
+    // set_flat; Danger: a destructive action.
+    enum class Style : std::uint8_t { Standard, Primary, Secondary, Ghost, Danger };
+    Button& set_style(Style style) { style_ = style; invalidate(); return *this; }
+    Style style() const { return style_; }
     // A toolbar button: no face or border until the pointer is on it.
-    Button& set_flat(bool flat) { flat_ = flat; invalidate(); return *this; }
+    Button& set_flat(bool flat) { style_ = flat ? Style::Ghost : Style::Standard; invalidate(); return *this; }
     // Pressed by the mouse, Space or Enter when focused, or Enter (the
     // window's default button) / Escape (its cancel button) anywhere.
     void click();
@@ -232,12 +266,13 @@ protected:
     void mouse_leave() override { invalidate(); }
     void focus_changed(bool) override { invalidate(); }
     bool focusable() const override { return true; }
+    Rect focus_ring(int* radius) const override;
 
 private:
     char text_[64] = {};
     const Image* icon_ = nullptr;
     const Image* disabledIcon_ = nullptr;
-    bool flat_ = false;
+    Style style_ = Style::Standard;
     bool pressed_ = false;   // held down with the pointer still on it
 };
 
@@ -260,16 +295,78 @@ protected:
     void focus_changed(bool) override { invalidate(); }
     bool focusable() const override { return true; }
 
+    Rect focus_ring(int* radius) const override;
+
 private:
     char text_[96] = {};
     bool checked_ = false;
 };
 
+// One of a group: choosing it unchecks the others with the same parent.
+// The arrows move the choice within the group.
+class RadioButton : public Control {
+public:
+    RadioButton(Window* window, const char* text = "");
+    RadioButton(Control* parent, const char* text = "");
+    RadioButton& set_checked(bool checked);
+    bool checked() const { return checked_; }
+    RadioButton& set_text(const char* text);
+    bool is_radio() const override { return true; }
+
+    Callback<void(bool)> on_change;
+
+protected:
+    void paint(Canvas& canvas) override;
+    bool key_down(const KeyEvent& key) override;
+    void mouse_up(const MouseEvent& mouse) override;
+    void mouse_enter() override { invalidate(); }
+    void mouse_leave() override { invalidate(); }
+    void focus_changed(bool) override { invalidate(); }
+    bool focusable() const override { return true; }
+    Rect focus_ring(int* radius) const override;
+
+private:
+    void choose();
+
+    char text_[96] = {};
+    bool checked_ = false;
+};
+
+// On or off, applied at once (a setting); the label is on the left and the
+// switch at the right edge, or the switch alone when there is no text.
+class Switch : public Control {
+public:
+    Switch(Window* window, const char* text = "");
+    Switch(Control* parent, const char* text = "");
+    Switch& set_on(bool on);
+    bool on() const { return on_; }
+    Switch& set_text(const char* text);
+
+    Callback<void(bool)> on_change;
+
+protected:
+    void paint(Canvas& canvas) override;
+    bool key_down(const KeyEvent& key) override;
+    void mouse_up(const MouseEvent& mouse) override;
+    void mouse_enter() override { invalidate(); }
+    void mouse_leave() override { invalidate(); }
+    void focus_changed(bool) override { invalidate(); }
+    bool focusable() const override { return true; }
+    Rect focus_ring(int* radius) const override;
+
+private:
+    Rect track() const;
+
+    char text_[96] = {};
+    bool on_ = false;
+};
+
 // One line of editable text: caret, selection (Shift with the keys, or the
-// mouse), Home/End, Ctrl+Left/Right by word, Ctrl+A, Backspace/Delete.
+// mouse), Home/End, Ctrl+Left/Right by word, Ctrl+A, Ctrl+X/C/V (the
+// clipboard), Backspace/Delete.
 class TextBox : public Control {
 public:
-    static constexpr std::size_t kMaxLength = 255;
+    static constexpr std::size_t kMaxLength = 2047;
 
     using Control::Control;
     TextBox& set_text(const char* text);
@@ -277,10 +374,20 @@ public:
     TextBox& set_placeholder(const char* text);
     // An icon inside the field, left of the text (a search box's glass).
     TextBox& set_icon(const Image* icon) { icon_ = icon; invalidate(); return *this; }
+    // Taking the focus selects everything (an address field).
+    TextBox& set_select_on_focus(bool select) { selectOnFocus_ = select; return *this; }
+    // A toolbar field (search, a path): the subtle fill and no border
+    // until it has the focus.
+    TextBox& set_filled(bool filled) { filled_ = filled; invalidate(); return *this; }
+    // Shows the field as wrong (a red border); the message is the app's.
+    TextBox& set_error(bool error) { error_ = error; invalidate(); return *this; }
+    // A password: dots instead of the text, which cannot be copied out.
+    TextBox& set_password(bool password) { password_ = password; scroll_ = 0; invalidate(); return *this; }
     void select_all();
 
     Callback<void(const char*)> on_change;
     Callback<void(const char*)> on_enter;
+    Callback<void(bool)> on_focus_change;
 
 protected:
     void paint(Canvas& canvas) override;
@@ -288,7 +395,7 @@ protected:
     bool char_typed(const char* text) override;
     void mouse_down(const MouseEvent& mouse) override;
     void mouse_move(const MouseEvent& mouse) override;
-    void focus_changed(bool) override { invalidate(); }
+    void focus_changed(bool focused) override;
     bool focusable() const override { return true; }
 
 private:
@@ -300,10 +407,17 @@ private:
     void changed();
 
     int text_left() const;
+    // Where the text before byte `index` ends (dots in a password).
+    int x_of(std::size_t index) const;
 
     char text_[kMaxLength + 1] = {};
     char placeholder_[64] = {};
     const Image* icon_ = nullptr;
+    bool selectOnFocus_ = false;
+    bool filled_ = false;
+    bool error_ = false;
+    bool password_ = false;
+    bool justSelected_ = false;  // by taking the focus: that press keeps it
     std::size_t length_ = 0;
     std::size_t caret_ = 0;
     std::size_t anchor_ = 0;     // the other end of the selection
@@ -353,8 +467,11 @@ public:
     int count() const { return count_; }
     ListBox& set_selected(int row);
     int selected() const { return selected_; }
-    // A side panel's list: the panel colour behind it and a softer
-    // selection without the marker.
+    // No row selected (set_selected picks row 0 for -1); on_select is not
+    // called. For a list that shows where you are only some of the time.
+    ListBox& clear_selection();
+    // A side panel's list: the panel colour behind it, the selected item in
+    // the accent without the marker.
     ListBox& set_sidebar(bool sidebar) { sidebar_ = sidebar; invalidate(); return *this; }
     void ensure_visible(int row);
 
@@ -385,6 +502,130 @@ private:
     int top_ = 0;
 };
 
+// A scrolling area: its children go in content(), which is as wide as the
+// view and `content_height` tall; the view shows part of it, with an overlay
+// scroll bar on the right. The wheel scrolls (unless a child takes it), and
+// a control inside that takes the keyboard focus is scrolled into view.
+class ScrollView : public Control {
+public:
+    explicit ScrollView(Window* window);
+    explicit ScrollView(Control* parent);
+    Control* content() { return &content_; }
+    ScrollView& set_content_height(int height);
+    int content_height() const { return contentHeight_; }
+    ScrollView& scroll_to(int y);
+    int scroll() const { return scroll_; }
+    int max_scroll() const;
+    // Scrolls as little as needed to show `rect` (content coordinates).
+    void ensure_visible(const Rect& rect);
+
+    Callback<void(int)> on_scroll;
+
+protected:
+    bool wheel(int delta) override;
+    void resized() override;
+    void child_focused(Control* control) override;
+
+private:
+    void place();
+
+    Panel content_;
+    ScrollBar bar_;
+    int scroll_ = 0;
+    int contentHeight_ = 0;
+};
+
+// A value from a range, dragged along a track (Aster's slider: the filled
+// part in the accent, a round thumb). Left/Right or Up/Down step, Page
+// Up/Down ten steps, Home/End the ends; the wheel steps too.
+class Slider : public Control {
+public:
+    explicit Slider(Window* window);
+    explicit Slider(Control* parent);
+    Slider& set_range(int minimum, int maximum);
+    Slider& set_step(int step) { step_ = step > 0 ? step : 1; return *this; }
+    // Sets it without calling on_change.
+    Slider& set_value(int value);
+    int value() const { return value_; }
+    bool dragging() const { return dragging_; }
+
+    // While it moves (a drag, a key); on_release once a drag or key ends.
+    Callback<void(int)> on_change;
+    Callback<void(int)> on_release;
+
+protected:
+    void paint(Canvas& canvas) override;
+    bool key_down(const KeyEvent& key) override;
+    void mouse_down(const MouseEvent& mouse) override;
+    void mouse_move(const MouseEvent& mouse) override;
+    void mouse_up(const MouseEvent& mouse) override;
+    bool wheel(int delta) override;
+    void mouse_enter() override { invalidate(); }
+    void mouse_leave() override { invalidate(); }
+    void focus_changed(bool) override { invalidate(); }
+    bool focusable() const override { return true; }
+    Rect focus_ring(int* radius) const override;
+
+private:
+    int value_at(int x) const;
+    int thumb_x() const;
+    void change(int value, bool release);
+
+    int minimum_ = 0;
+    int maximum_ = 100;
+    int step_ = 1;
+    int value_ = 0;
+    bool dragging_ = false;
+};
+
+class SelectList;
+
+// A drop-down list of choices (a combo box that cannot be typed into): the
+// field shows the chosen one; a click, Enter, Space or Alt+Down opens the
+// list over the window (Window::open_popup), where Up/Down, a letter, Enter
+// or a click choose and Escape or a click elsewhere close it. Up/Down on the
+// closed field change the choice at once.
+class Select : public Control {
+public:
+    static constexpr int kMaxItems = 32;
+
+    explicit Select(Window* window);
+    explicit Select(Control* parent);
+    ~Select() override;
+    Select& clear();
+    Select& add(const char* text);
+    int count() const { return count_; }
+    const char* text(int index) const { return index >= 0 && index < count_ ? items_[index] : ""; }
+    // Sets the choice without calling on_change (-1: none, the placeholder).
+    Select& set_selected(int index);
+    int selected() const { return selected_; }
+    Select& set_placeholder(const char* text);
+    bool is_open() const;
+
+    Callback<void(int)> on_change;
+
+protected:
+    void paint(Canvas& canvas) override;
+    bool key_down(const KeyEvent& key) override;
+    void mouse_down(const MouseEvent& mouse) override;
+    void mouse_enter() override { invalidate(); }
+    void mouse_leave() override { invalidate(); }
+    void focus_changed(bool) override { invalidate(); }
+    bool focusable() const override { return true; }
+    Rect focus_ring(int* radius) const override;
+
+private:
+    friend class SelectList;
+    void open();
+    void choose(int index);
+
+    char items_[kMaxItems][64] = {};
+    char placeholder_[64] = {};
+    int count_ = 0;
+    int selected_ = -1;
+    SelectList* list_ = nullptr;
+};
+
 class ImageView : public Control {
 public:
     enum class Fit : std::uint8_t { Contain, Cover, Center, Stretch };
@@ -396,6 +637,7 @@ public:
 
 protected:
     void paint(Canvas& canvas) override;
+    void theme_changed() override { scaled_.reset(); }
 
 private:
     const Image* image_ = nullptr;

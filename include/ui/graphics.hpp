@@ -96,8 +96,11 @@ bool in_rounded_rect(const Rect& rect, int radius, int px, int py);
 
 // ---- fonts -----------------------------------------------------------------
 
-// A TrueType font at one pixel size, its printable ASCII glyphs rendered
-// once (2x supersampled) and kept. Not copyable; Font::ui() is shared.
+// A TrueType font at one pixel size: ASCII, Latin-1 and the common
+// punctuation of UI text (the middle dot, the ellipsis, dashes, quotes,
+// arrows), each glyph rendered when first used and kept; laid out with
+// fractional advances and kerning (font.cpp says how). Text is UTF-8. Not
+// copyable; Font::ui() is shared.
 class Font {
 public:
     struct Glyph {
@@ -130,12 +133,30 @@ public:
     int width(const char* text, std::size_t length) const;
     // Characters outside 32-126 have no glyph (an empty one, 6 px wide).
     const Glyph& glyph(unsigned char ch) const;
+    // Any code point: ASCII, Latin-1 and the punctuation above; others are
+    // the empty glyph.
+    const Glyph& glyph_of(std::uint32_t codepoint) const;
+
+    // Exact layout, in 1/64 px: a code point's advance, the kerning between
+    // two (0 for the first), the glyph rendered `phase` quarter pixels right,
+    // and where a pen position draws (its whole pixel and phase). Canvas::text
+    // and width() lay text out this way; a monospaced font's advances are
+    // whole pixels.
+    int advance64(std::uint32_t codepoint) const;
+    int kern64(std::uint32_t left, std::uint32_t right) const;
+    const Glyph& glyph_at(std::uint32_t codepoint, int phase) const;
+    static void pen_position(int pen64, int* pixel, int* phase);
+    int width64(const char* text, std::size_t length) const;
+    // The code point at text[*at] (UTF-8; a bad byte stands for itself),
+    // moving *at past it.
+    static std::uint32_t next_codepoint(const char* text, std::size_t* at);
 
     // `text` cut to fit `maxWidth` pixels, ending in ".." when cut, into
     // `out` (always terminated). Returns the width of what was written.
     int fit(const char* text, int maxWidth, char* out, std::size_t outSize) const;
 
-    // The desktop's UI font (Stack Sans Text, 13 px em), loaded on first use.
+    // The desktop's UI font (Inter, 13 px em), loaded on first use; theme().font()
+    // is the themed one.
     static Font& ui();
 
 private:
@@ -164,6 +185,8 @@ public:
     bool create(int width, int height, Color fill = kTransparent);
     // PNG or JPEG (stb_image), with its alpha.
     bool load(const char* path);
+    // The same from a PNG or JPEG file's bytes in memory (the clipboard's image/png).
+    bool load_memory(const void* data, std::size_t size);
     // An SVG file rendered at width x height.
     bool load_svg(const char* path, int width, int height);
     // Scaled to width x height (area average down, bilinear up).

@@ -98,6 +98,13 @@ void Window::close() {
     running_ = false;
 }
 
+void Window::set_fullscreen(bool fullscreen) {
+    if (window_ == kNone || std::syscall_failed(std::window_request_fullscreen(window_, fullscreen))) {
+        return;
+    }
+    fullscreen_ = fullscreen;
+}
+
 bool Window::key_held(std::uint16_t key) const {
     return key < 256 && (keysHeld_[key >> 3] & (1u << (key & 7))) != 0;
 }
@@ -205,17 +212,64 @@ void Window::teardown() {
 
 // ---- the loop ----------------------------------------------------------------
 
-int Window::run(const WindowOptions& options) {
+bool Window::start(const WindowOptions& options) {
     if (!open(options)) {
         teardown();
-        return 1;
+        return false;
     }
     running_ = true;
     on_create();
     if (root_) {
         root_->layout();
     }
+    return true;
+}
 
+void Window::finish() {
+    running_ = false;
+    on_destroy();
+    teardown();
+}
+
+bool Window::step() {
+    if (running_) {
+        take_events();
+    }
+    if (running_) {
+        run_due_timers();
+    }
+    if (running_) {
+        paint();
+    }
+    return running_;
+}
+
+// Everything queued, then a resize to the latest size only.
+void Window::take_events() {
+    for (;;) {
+        std::Event event = {};
+        if (failed(std::event_poll(events_, &event))) {
+            break;
+        }
+        dispatch(event);
+        if (!running_) {
+            return;
+        }
+    }
+    if ((pendingWidth_ != width_ || pendingHeight_ != height_) && pendingWidth_ > 0 && pendingHeight_ > 0) {
+        if (make_buffer(pendingWidth_, pendingHeight_)) {
+            on_size({ width_, height_ });
+        } else {
+            pendingWidth_ = width_;
+            pendingHeight_ = height_;
+        }
+    }
+}
+
+int Window::run(const WindowOptions& options) {
+    if (!start(options)) {
+        return 1;
+    }
     while (running_) {
         paint();
 
@@ -227,26 +281,7 @@ int Window::run(const WindowOptions& options) {
         }
         std::poll(wait, static_cast<std::uint64_t>(1 + watched), next_wait_ms());
 
-        // Everything queued, then a resize to the latest size only.
-        for (;;) {
-            std::Event event = {};
-            if (failed(std::event_poll(events_, &event))) {
-                break;
-            }
-            dispatch(event);
-            if (!running_) {
-                break;
-            }
-        }
-        if (running_ && (pendingWidth_ != width_ || pendingHeight_ != height_) &&
-            pendingWidth_ > 0 && pendingHeight_ > 0) {
-            if (make_buffer(pendingWidth_, pendingHeight_)) {
-                on_size({ width_, height_ });
-            } else {
-                pendingWidth_ = width_;
-                pendingHeight_ = height_;
-            }
-        }
+        take_events();
         if (running_) {
             run_ready_watches(wait + 1, watched);
         }
@@ -255,8 +290,7 @@ int Window::run(const WindowOptions& options) {
         }
     }
 
-    on_destroy();
-    teardown();
+    finish();
     return 0;
 }
 
@@ -273,6 +307,18 @@ void Window::paint() {
     on_paint(canvas, dirty);
     if (root_) {
         root_->paint_tree(canvas);
+    }
+    if (focusVisible_ && focused_ && focus_ && focus_->enabled()) {
+        bool shown = true;
+        for (const Control* c = focus_; c; c = c->parent_) {
+            shown = shown && c->visible_;
+        }
+        int radius = 0;
+        const Rect ring = focus_->focus_ring(&radius);
+        if (shown && !ring.empty()) {
+            const Rect at = focus_->window_rect();
+            canvas.frame(ring.offset(at.x, at.y), theme().focus, 2, radius);
+        }
     }
     Canvas(pixels_, width_, height_, width_).copy(back_, width_, dirty, { dirty.x, dirty.y });
     if (shownSurface_ != surface_) {
@@ -378,6 +424,7 @@ void Window::dispatch(const std::Event& event) {
             }
             if (focus_) {
                 focus_->invalidate();   // its focus ring follows the window's
+                invalidate_focus_ring(focus_);
             }
             on_focus(focused_);
             break;
@@ -389,6 +436,15 @@ void Window::dispatch(const std::Event& event) {
         case std::WindowEventAction::Resized:
             pendingWidth_ = event.window.width;
             pendingHeight_ = event.window.height;
+            break;
+        case std::WindowEventAction::ThemeChanged:
+            if (reload_theme()) {
+                if (root_) {
+                    root_->theme_changed_tree();
+                }
+                on_theme_changed();
+                invalidate();
+            }
             break;
         default:
             break;
@@ -423,6 +479,7 @@ void Window::dispatch_key(const std::KeyEvent& event) {
         on_key_up(key_event);
         return;
     }
+    set_focus_visible(true);
     if (focus_ && focus_->enabled() && focus_->visible() && focus_->key_down(key_event)) {
         return;
     }
@@ -430,6 +487,10 @@ void Window::dispatch_key(const std::KeyEvent& event) {
         return;
     }
     const bool plain = (event.modifiers & (std::KeyModifierControl | std::KeyModifierAlt)) == 0;
+    if (plain && key == std::KeyF11 && !key_event.repeat) {
+        set_fullscreen(!fullscreen_);
+        return;
+    }
     if (plain && key == std::KeyTab) {
         move_focus(key_event.shift());
         return;
@@ -472,6 +533,17 @@ void Window::dispatch_pointer(const std::PointerEvent& event) {
     }
 
     if (event.action == std::PointerEventAction::Scroll) {
+        if (popup_) {
+            // Only the popup scrolls while it is open (what is behind it
+            // would move away from under it).
+            bool inside = false;
+            for (const Control* c = under; c; c = c->parent_) {
+                inside = inside || c == popup_;
+            }
+            if (!inside) {
+                return;
+            }
+        }
         for (Control* control = under; control && control != root_; control = control->parent_) {
             if (control->enabled() && control->wheel(event.deltaY)) {
                 return;
@@ -499,6 +571,29 @@ void Window::dispatch_pointer(const std::PointerEvent& event) {
     const std::uint16_t pressed = static_cast<std::uint16_t>(event.buttons & ~buttons_);
     const std::uint16_t released = static_cast<std::uint16_t>(buttons_ & ~event.buttons);
     buttons_ = event.buttons;
+    if (pressed != 0) {
+        set_focus_visible(false);
+    }
+    // A press outside the open popup only closes it; its release is dropped.
+    if (pressed != 0 && popup_) {
+        bool inside = false;
+        for (const Control* c = under; c; c = c->parent_) {
+            inside = inside || c == popup_;
+        }
+        if (!inside) {
+            close_popup();
+            capture_ = nullptr;
+            swallowRelease_ = true;
+            return;
+        }
+    }
+    if (swallowRelease_) {
+        if (buttons_ == 0) {
+            swallowRelease_ = false;
+            set_hover(under);
+        }
+        return;
+    }
     for (std::uint16_t bit = 1; bit <= MouseMiddle; bit = static_cast<std::uint16_t>(bit << 1)) {
         if ((released & bit) != 0) {
             mouse.button = bit;
@@ -553,12 +648,64 @@ void Window::focus(Control* control) {
         return;
     }
     Control* old = focus_;
+    invalidate_focus_ring(old);
     focus_ = control;
+    invalidate_focus_ring(control);
     if (old) {
         old->focus_changed(false);
     }
     if (control) {
         control->focus_changed(true);
+        for (Control* up = control->parent_; up; up = up->parent_) {
+            up->child_focused(control);
+        }
+    }
+}
+
+void Window::open_popup(Control* popup) {
+    if (popup_ == popup) {
+        return;
+    }
+    close_popup();
+    if (!popup) {
+        return;
+    }
+    popup->bring_to_front();
+    popup->set_visible(true);
+    popup_ = popup;
+    popupFocus_ = focus_;
+    focus(popup);
+    popup->invalidate();
+}
+
+void Window::close_popup() {
+    Control* popup = popup_;
+    if (!popup) {
+        return;
+    }
+    popup_ = nullptr;
+    popup->set_visible(false);
+    invalidate(popup->window_rect());
+    if (focus_ == popup || !focus_) {
+        focus(popupFocus_);
+    }
+    popupFocus_ = nullptr;
+    popup->popup_closed();
+}
+
+void Window::invalidate_focus_ring(Control* control) {
+    int radius = 0;
+    const Rect ring = control ? control->focus_ring(&radius) : Rect {};
+    if (!ring.empty()) {
+        const Rect at = control->window_rect();
+        invalidate(ring.offset(at.x, at.y));
+    }
+}
+
+void Window::set_focus_visible(bool visible) {
+    if (visible != focusVisible_) {
+        focusVisible_ = visible;
+        invalidate_focus_ring(focus_);
     }
 }
 
@@ -641,6 +788,12 @@ void Window::forget(Control* control) {
     }
     if (modal_ == control) {
         modal_ = nullptr;
+    }
+    if (popup_ == control) {
+        popup_ = nullptr;
+    }
+    if (popupFocus_ == control) {
+        popupFocus_ = nullptr;
     }
 }
 

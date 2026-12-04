@@ -114,11 +114,21 @@ bool Image::load(const char* path) {
     if (!encoded) {
         return false;
     }
+    const bool ok = load_memory(encoded, size);
+    delete[] encoded;
+    return ok;
+}
+
+bool Image::load_memory(const void* data, std::size_t size) {
+    reset();
+    if (!data || size == 0 || size > 0x7fffffff) {
+        return false;
+    }
     int width = 0;
     int height = 0;
     int components = 0;
-    unsigned char* rgba = stbi_load_from_memory(encoded, static_cast<int>(size), &width, &height, &components, 4);
-    delete[] encoded;
+    unsigned char* rgba = stbi_load_from_memory(static_cast<const unsigned char*>(data), static_cast<int>(size), &width,
+                                                &height, &components, 4);
     if (!rgba || width <= 0 || height <= 0) {
         if (rgba) {
             stbi_image_free(rgba);
@@ -139,48 +149,81 @@ bool Image::load(const char* path) {
 bool Image::load_svg(const char* path, int width, int height) {
     std::size_t size = 0;
     unsigned char* text = read_file(path, &size);
-    if (!text) {
+    if (!text || width <= 0 || height <= 0) {
+        delete[] text;
         reset();
         return false;
     }
+    // Rendered at kScale times the size and averaged down: the renderer
+    // strokes a path as one anti-aliased capsule per segment, whose soft
+    // edges pile up where segments meet (lumpy curves, dark joints); at 4x
+    // those edges are a quarter pixel and vanish in the average, and every
+    // edge gets 16 coverage samples.
+    //
     // The renderer draws opaque pixels onto a background (it was made for
     // framebuffers), so the drawing is rendered on black and on white: where
     // the two differ the background shows through, which gives the alpha,
-    // and the render on black is the colour times that alpha.
-    const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-    std::uint32_t* onWhite = new (std::nothrow) std::uint32_t[count];
-    bool ok = onWhite && create(width, height);
+    // and the render on black is the colour times that alpha (premultiplied,
+    // which is what is averaged).
+    constexpr int kScale = 4;
+    const int bigWidth = width * kScale;
+    const int bigHeight = height * kScale;
+    const std::size_t bigCount = static_cast<std::size_t>(bigWidth) * static_cast<std::size_t>(bigHeight);
+    std::uint32_t* onBlack = new (std::nothrow) std::uint32_t[bigCount];
+    std::uint32_t* onWhite = new (std::nothrow) std::uint32_t[bigCount];
+    bool ok = onBlack && onWhite && create(width, height);
     std::SvgRenderer::RenderOptions options = std::SvgRenderer::default_options();
     options.x = 0;
     options.y = 0;
-    options.width = width;
-    options.height = height;
+    options.width = bigWidth;
+    options.height = bigHeight;
     options.clear = true;
     if (ok) {
         options.clearColor = 0;
-        ok = std::SvgRenderer::render(reinterpret_cast<const char*>(text), size,
-                                      { reinterpret_cast<std::uint32_t*>(pixels_), width, height, width }, options);
+        ok = std::SvgRenderer::render(reinterpret_cast<const char*>(text), size, { onBlack, bigWidth, bigHeight, bigWidth },
+                                      options);
     }
     if (ok) {
         options.clearColor = 0x00FFFFFFU;
-        ok = std::SvgRenderer::render(reinterpret_cast<const char*>(text), size, { onWhite, width, height, width },
+        ok = std::SvgRenderer::render(reinterpret_cast<const char*>(text), size, { onWhite, bigWidth, bigHeight, bigWidth },
                                       options);
     }
-    for (std::size_t i = 0; ok && i < count; ++i) {
-        Color& pixel = pixels_[i];
-        const Color white = Color::from_word(onWhite[i]);
-        const int alpha = 255 - (static_cast<int>(white.g) - static_cast<int>(pixel.g));
-        if (alpha <= 0) {
-            pixel = kTransparent;
-            continue;
+    for (int y = 0; ok && y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            int sumA = 0;
+            int sumB = 0;
+            int sumG = 0;
+            int sumR = 0;
+            for (int sy = 0; sy < kScale; ++sy) {
+                const std::size_t row = static_cast<std::size_t>(y * kScale + sy) * bigWidth;
+                for (int sx = 0; sx < kScale; ++sx) {
+                    const std::size_t at = row + static_cast<std::size_t>(x * kScale + sx);
+                    const Color black = Color::from_word(onBlack[at]);
+                    const Color white = Color::from_word(onWhite[at]);
+                    int alpha = 255 - (static_cast<int>(white.g) - static_cast<int>(black.g));
+                    alpha = alpha < 0 ? 0 : alpha > 255 ? 255 : alpha;
+                    sumA += alpha;
+                    sumB += black.b;   // on black: already colour x alpha
+                    sumG += black.g;
+                    sumR += black.r;
+                }
+            }
+            constexpr int kSamples = kScale * kScale;
+            const int alpha = (sumA + kSamples / 2) / kSamples;
+            Color& pixel = pixels_[static_cast<std::size_t>(y) * width + x];
+            if (alpha == 0) {
+                pixel = kTransparent;
+                continue;
+            }
+            // Back from premultiplied.
+            const auto unblend = [&](int sum) {
+                const int value = (sum * 255 / kSamples + alpha / 2) / alpha;
+                return static_cast<std::uint8_t>(value > 255 ? 255 : value);
+            };
+            pixel = { unblend(sumB), unblend(sumG), unblend(sumR), static_cast<std::uint8_t>(alpha) };
         }
-        const auto unblend = [alpha](std::uint8_t c) {
-            const int value = (static_cast<int>(c) * 255 + alpha / 2) / alpha;
-            return static_cast<std::uint8_t>(value > 255 ? 255 : value);
-        };
-        pixel = { unblend(pixel.b), unblend(pixel.g), unblend(pixel.r),
-                  static_cast<std::uint8_t>(alpha > 255 ? 255 : alpha) };
     }
+    delete[] onBlack;
     delete[] onWhite;
     delete[] text;
     if (!ok) {
