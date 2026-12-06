@@ -220,6 +220,46 @@ static inline int is_get(const char* key, char* out, uint32_t capacity) {
     return IS_ERR_NO_SERVICE;
 }
 
+/* Copies every "key=value" line whose key starts with `prefix` into out
+ * (capacity bytes, each line ended with '\n', the whole with 0); how many,
+ * or IS_ERR_NO_SERVICE. Lines that do not fit whole are left out. */
+static inline int is_list(const char* prefix, char* out, uint32_t capacity) {
+    const is_region* region = is_region_get();
+    if (capacity) out[0] = 0;
+    if (!region) return IS_ERR_NO_SERVICE;
+    const uint32_t plen = is__length(prefix);
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+        const int32_t before = region->seq;
+        if (before & 1) {
+            is__syscall(IS_SYS_YIELD, 0, 0, 0, 0, 0);
+            continue;
+        }
+        __asm__ volatile("" ::: "memory");
+        int count = 0;
+        uint32_t used = 0;
+        uint32_t bytes = region->bytes;
+        if (bytes > sizeof(region->text)) bytes = sizeof(region->text);
+        uint32_t at = 0;
+        while (at < bytes) {
+            uint32_t end = at;
+            while (end < bytes && region->text[end] != '\n') ++end;
+            uint32_t k = 0;
+            while (k < plen && at + k < end && region->text[at + k] == prefix[k]) ++k;
+            if (k == plen && used + (end - at) + 2 <= capacity) {
+                is__copy(out + used, region->text + at, end - at);
+                used += end - at;
+                out[used++] = '\n';
+                ++count;
+            }
+            at = end + 1;
+        }
+        if (capacity) out[used < capacity ? used : capacity - 1] = 0;
+        __asm__ volatile("" ::: "memory");
+        if (region->seq == before) return count;
+    }
+    return IS_ERR_NO_SERVICE;
+}
+
 static inline long is_get_int(const char* key, long fallback) {
     char text[32];
     if (is_get(key, text, sizeof(text)) <= 0) return fallback;

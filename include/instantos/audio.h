@@ -58,6 +58,7 @@ enum {
     IA_OP_SET_MASTER = 6,     /* volume (0..100, or IA_KEEP), mute (0/1, or IA_KEEP) */
     IA_OP_SET_LATENCY = 7,    /* frames = how far ahead of the device to mix, in ms (0: default) */
     IA_OP_SET_DEVICE = 8,     /* stream = the output's device slot, or IA_KEEP for auto */
+    IA_OP_OPEN_MONITOR = 9,   /* frames (ring size; 0: 1 s): a loopback of the mix */
 };
 #define IA_KEEP 0xFFFFFFFFu
 
@@ -233,6 +234,73 @@ static inline int ia_open(ia_stream* s, uint32_t rate, uint32_t channels, uint32
     ia__syscall(IA_SYS_CLOSE, s->queue, 0, 0, 0, 0);
     s->queue = (uint64_t)-1;
     return status;
+}
+
+/* A loopback: what every program plays, mixed, before the master volume
+ * (so whatever the volume or mute), at 48 kHz stereo float, read with
+ * ia_read and closed with ia_close. Nothing comes while nothing plays or no
+ * device is open (a recorder fills that time with silence by its clock);
+ * ring->underruns counts periods lost because the reader fell a ring behind.
+ * Here audio-manager writes write_pos and the reader moves read_pos. */
+static inline int ia_open_monitor(ia_stream* s, uint32_t frames) {
+    ia__zero(s, sizeof(*s));
+    s->queue = ia_connect();
+    if (IA__FAILED(s->queue)) return IA_ERR_NO_SERVICE;
+    ia_request request;
+    ia_reply reply;
+    ia__zero(&request, sizeof(request));
+    request.op = IA_OP_OPEN_MONITOR;
+    request.frames = frames;
+    int status = ia_request_on(s->queue, &request, &reply);
+    if (status == IA_OK) {
+        const uint64_t address = ia__syscall(IA_SYS_SHARED_MAP, reply.ring_handle, 0, 0, 0, 0);
+        if (!IA__FAILED(address) && ((ia_ring*)(uintptr_t)address)->magic == IA_RING_MAGIC) {
+            s->ring_handle = reply.ring_handle;
+            s->ring = (ia_ring*)(uintptr_t)address;
+            s->data = (uint8_t*)(uintptr_t)address + s->ring->data_offset;
+            s->id = reply.stream;
+            s->frame_bytes = s->ring->frame_bytes;
+            s->capacity = s->ring->capacity;
+            return IA_OK;
+        }
+        status = IA_ERR_IO;
+        request.op = IA_OP_CLOSE;
+        request.stream = reply.stream;
+        ia_request_on(s->queue, &request, &reply);
+    }
+    ia__syscall(IA_SYS_CLOSE, s->queue, 0, 0, 0, 0);
+    s->queue = (uint64_t)-1;
+    return status;
+}
+
+/* A loopback's frames ready to read. */
+static inline uint32_t ia_readable(const ia_stream* s) {
+    return (uint32_t)(__atomic_load_n(&s->ring->write_pos, __ATOMIC_ACQUIRE) - s->ring->read_pos);
+}
+
+/* Reads up to `count` frames of a loopback into `out`; waits at most
+ * timeout_ms for the first. The frames read, or IA_ERR_CLOSED. */
+static inline long ia_read(ia_stream* s, void* out, uint32_t count, uint64_t timeout_ms) {
+    uint8_t* dst = (uint8_t*)out;
+    if (s->ring->closed) return IA_ERR_CLOSED;
+    uint32_t ready = ia_readable(s);
+    if (ready == 0 && timeout_ms) {
+        const int32_t seen = s->ring->read_seq;
+        ready = ia_readable(s);
+        if (ready == 0) {
+            ia__syscall(IA_SYS_FUTEX_WAIT, (uint64_t)(uintptr_t)&s->ring->read_seq, (uint64_t)(uint32_t)seen,
+                        timeout_ms * 1000000ull, 0, 0);
+            ready = ia_readable(s);
+        }
+    }
+    if (ready > count) ready = count;
+    const uint64_t at = s->ring->read_pos;
+    uint32_t first = s->capacity - (uint32_t)(at % s->capacity);
+    if (first > ready) first = ready;
+    ia__copy(dst, s->data + (at % s->capacity) * s->frame_bytes, (uint64_t)first * s->frame_bytes);
+    if (ready > first) ia__copy(dst + (uint64_t)first * s->frame_bytes, s->data, (uint64_t)(ready - first) * s->frame_bytes);
+    __atomic_store_n(&s->ring->read_pos, at + ready, __ATOMIC_RELEASE);
+    return (long)ready;
 }
 
 /* Frames the ring can take now. */

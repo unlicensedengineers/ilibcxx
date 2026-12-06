@@ -96,11 +96,11 @@ bool in_rounded_rect(const Rect& rect, int radius, int px, int py);
 
 // ---- fonts -----------------------------------------------------------------
 
-// A TrueType font at one pixel size: ASCII, Latin-1 and the common
-// punctuation of UI text (the middle dot, the ellipsis, dashes, quotes,
-// arrows), each glyph rendered when first used and kept; laid out with
-// fractional advances and kerning (font.cpp says how). Text is UTF-8. Not
-// copyable; Font::ui() is shared.
+// A TrueType or OpenType font at one pixel size. Any character can be drawn:
+// what the font lacks comes from the fallback fonts of the image (font.cpp
+// lists them), each glyph rendered when first used and kept; laid out with
+// fractional advances (font.cpp says how). Text is UTF-8, left to right,
+// without shaping. Not copyable; Font::ui() is shared.
 class Font {
 public:
     struct Glyph {
@@ -133,9 +133,12 @@ public:
     int width(const char* text, std::size_t length) const;
     // Characters outside 32-126 have no glyph (an empty one, 6 px wide).
     const Glyph& glyph(unsigned char ch) const;
-    // Any code point: ASCII, Latin-1 and the punctuation above; others are
-    // the empty glyph.
+    // Any code point: from this font, else from the fallback fonts (Noto:
+    // more Latin, Greek and Cyrillic, symbols, mathematics, Chinese, Japanese
+    // and Korean, emoji in one colour ...), else a small box. has() says
+    // whether some font draws it.
     const Glyph& glyph_of(std::uint32_t codepoint) const;
+    bool has(std::uint32_t codepoint) const;
 
     // Exact layout, in 1/64 px: a code point's advance, the kerning between
     // two (0 for the first), the glyph rendered `phase` quarter pixels right,
@@ -165,6 +168,11 @@ private:
     struct Data;
     Data* data_ = nullptr;
 };
+
+// How many cells of a character grid a code point takes: 0 for a combining
+// mark or a joiner, 2 for the wide characters of East Asian text and emoji,
+// else 1 (what wcwidth answers in a program on mlibc).
+int char_cells(std::uint32_t codepoint);
 
 // ---- images ----------------------------------------------------------------
 

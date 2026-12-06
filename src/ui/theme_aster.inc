@@ -260,7 +260,18 @@ R"aster(
 
         "cube/bg": "bg/surface",
         "cube/edge": "accent/primary",
-        "cube/front": "text/primary"
+        "cube/front": "text/primary",
+
+        // Tiles (the puzzle): the board, an empty cell, a tile's face from
+        // the lowest to the highest (those between are mixed, above it is
+        // "top") and the two colours a number can take.
+        "tiles/board": "bg/subtle",
+        "tiles/cell": "bg/canvas",
+        "tiles/low": "accent/soft",
+        "tiles/high": "accent/primary",
+        "tiles/top": "text/primary",
+        "tiles/text-low": "text/primary",
+        "tiles/text-high": "accent/on-primary"
     },
 
     // Spacing on a 4 px grid; corners step down window > card > control > row.

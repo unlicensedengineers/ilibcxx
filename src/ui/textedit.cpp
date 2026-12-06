@@ -17,6 +17,38 @@ bool is_continuation(char c) {
     return (static_cast<unsigned char>(c) & 0xC0) == 0x80;
 }
 
+// The code point that starts at text[i] (a bad or cut-off sequence is its
+// first byte alone) and how many bytes it takes.
+std::uint32_t decode(const char* text, std::size_t i, std::size_t end, int* bytes) {
+    const auto* s = reinterpret_cast<const unsigned char*>(text);
+    const unsigned char c = s[i];
+    const int extra = c >= 0xF0 && c < 0xF8 ? 3 : c >= 0xE0 && c < 0xF0 ? 2 : c >= 0xC0 && c < 0xE0 ? 1 : 0;
+    std::uint32_t cp = extra == 3 ? c & 0x07u : extra == 2 ? c & 0x0Fu : extra == 1 ? c & 0x1Fu : c;
+    *bytes = 1;
+    if (i + static_cast<std::size_t>(extra) >= end && extra > 0) {
+        return c;
+    }
+    for (int k = 1; k <= extra; ++k) {
+        if ((s[i + k] & 0xC0) != 0x80) {
+            return c;
+        }
+        cp = cp << 6 | (s[i + k] & 0x3Fu);
+    }
+    *bytes = 1 + extra;
+    return cp;
+}
+
+// The columns the character starting at text[i] takes: two for a wide one
+// (Chinese, Japanese, Korean, emoji), none for a combining mark.
+int columns_at(const char* text, std::size_t i, std::size_t end) {
+    if (static_cast<unsigned char>(text[i]) < 0x80) {
+        return 1;
+    }
+    int bytes = 0;
+    const std::uint32_t cp = decode(text, i, end, &bytes);
+    return bytes > 1 ? char_cells(cp) : 1;
+}
+
 bool is_word(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
            static_cast<unsigned char>(c) >= 0x80;
@@ -170,7 +202,7 @@ void TextEdit::rebuild_lines() {
         } else if (c == '\t') {
             column = (column / tabWidth_ + 1) * tabWidth_;
         } else if (!is_continuation(c)) {
-            ++column;
+            column += columns_at(text_, i, length_);
         }
     }
     widest = column > widest ? column : widest;
@@ -314,7 +346,7 @@ int TextEdit::column_of(std::size_t offset) const {
         if (c == '\t') {
             column = (column / tabWidth_ + 1) * tabWidth_;
         } else if (!is_continuation(c)) {
-            ++column;
+            column += columns_at(text_, i, length_);
         }
     }
     return column;
@@ -326,7 +358,7 @@ std::size_t TextEdit::offset_at(int line, int column) const {
     const std::size_t end = line_end(line);
     int at = 0;
     while (i < end && at < column) {
-        const int next = text_[i] == '\t' ? (at / tabWidth_ + 1) * tabWidth_ : at + 1;
+        const int next = text_[i] == '\t' ? (at / tabWidth_ + 1) * tabWidth_ : at + columns_at(text_, i, end);
         if (next > column && column - at < next - column) {
             break;   // nearer the start of this character
         }
@@ -1026,10 +1058,25 @@ void TextEdit::paint(Canvas& canvas) {
                     const char glyph[2] = { static_cast<char>(c), '\0' };
                     area.text(x, y + baseline, glyph, font, color);
                 } else if (c >= 0x80) {
-                    area.text(x, y + baseline, "?", font, t.textDisabled);
+                    // Any other character, from the font or its fallbacks; a
+                    // combining mark takes no column, so it is drawn from where
+                    // the character before it ended (its glyph reaches back
+                    // over that character by itself), and
+                    // bytes that are not UTF-8 show as "?".
+                    int bytes = 0;
+                    const std::uint32_t cp = decode(text_, i, end, &bytes);
+                    char glyph[5] = {};
+                    for (int k = 0; k < bytes; ++k) {
+                        glyph[k] = text_[i + static_cast<std::size_t>(k)];
+                    }
+                    if (bytes > 1) {
+                        area.text(x, y + baseline, glyph, font, color);
+                    } else {
+                        area.text(x, y + baseline, "?", font, t.textDisabled);
+                    }
                 }
             }
-            ++column;
+            column += c >= 0x80 ? columns_at(text_, i, end) : 1;
             i = next_char(i);
         }
     }

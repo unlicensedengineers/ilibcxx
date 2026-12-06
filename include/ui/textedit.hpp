@@ -13,8 +13,9 @@
 // line. Mouse: click, drag, double click a word, triple click a line, wheel.
 //
 // The text is UTF-8 with '\n' lines; "\r\n" is read as '\n' and remembered
-// (crlf()) so a file can be written back the way it came. Characters outside
-// ASCII take one column and show as a placeholder (the fonts hold ASCII).
+// (crlf()) so a file can be written back the way it came. Every character is
+// drawn (from the font or its fallbacks); a wide one (Chinese, Japanese,
+// Korean, emoji) takes two columns, a combining mark none.
 
 #include <cstddef.hpp>
 #include <cstdint.hpp>
