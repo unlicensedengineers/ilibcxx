@@ -5,7 +5,7 @@
 #include <ui/app.hpp>
 
 // The theme is read on first use, and again by reload_theme() (a window's
-// ThemeChanged event): the compiled-in Aster, then the system's file of the
+// ThemeChanged event): the compiled-in Zandex, then the system's file of the
 // theme the user picked, then the user's overrides, each over the one before. Colours are kept as the text they were given
 // ("ink@8", "accent/soft") until all three are in, then resolved, so an
 // override of a palette colour reaches every token that names it.
@@ -15,10 +15,10 @@ namespace ui {
 namespace {
 
 constexpr char kBuiltin[] =
-#include "theme_aster.inc"
+#include "theme_zandex.inc"
     ;
 
-constexpr char kDefaultTheme[] = "Aster";
+constexpr char kDefaultTheme[] = "Zandex";
 constexpr char kUserFile[] = "/.config/theme.json";
 constexpr std::size_t kMaxFile = 24 * 1024;
 
@@ -91,7 +91,7 @@ int gEntryCount = 0;
 Metric gMetrics[kMaxMetrics];
 int gMetricCount = 0;
 bool gBuiltinPass = false;
-char gName[32] = "Aster";
+char gName[32] = "Zandex";
 char gMode[16] = "light";
 char gAccent[16] = "";   // the user's "accent" ("" the theme's first)
 
@@ -135,18 +135,18 @@ struct TypeDefault {
 };
 constexpr TypeDefault kTypeDefaults[] = {
     { "Inter-Regular.ttf", 13.0f }, { "Inter-Medium.ttf", 13.0f }, { "Inter-SemiBold.ttf", 14.0f },
-    { "Inter-SemiBold.ttf", 20.0f }, { "Inter-Regular.ttf", 12.0f }, { "Inter-Medium.ttf", 12.0f },
-    { "Inter-SemiBold.ttf", 11.0f }, { "JetBrainsMono-Regular.ttf", 13.0f },
+    { "Inter-SemiBold.ttf", 18.0f }, { "Inter-Regular.ttf", 12.0f }, { "Inter-Medium.ttf", 12.0f },
+    { "Inter-SemiBold.ttf", 12.0f }, { "JetBrainsMono-Regular.ttf", 13.0f },
 };
 
 TypeSpec gType[] = {
     { "body", "Inter-Regular.ttf", 13.0f, {}, false },
     { "body-strong", "Inter-Medium.ttf", 13.0f, {}, false },
     { "title", "Inter-SemiBold.ttf", 14.0f, {}, false },
-    { "heading", "Inter-SemiBold.ttf", 20.0f, {}, false },
+    { "heading", "Inter-SemiBold.ttf", 18.0f, {}, false },
     { "small", "Inter-Regular.ttf", 12.0f, {}, false },
     { "small-strong", "Inter-Medium.ttf", 12.0f, {}, false },
-    { "label", "Inter-SemiBold.ttf", 11.0f, {}, false },
+    { "label", "Inter-SemiBold.ttf", 12.0f, {}, false },
     { "mono", "JetBrainsMono-Regular.ttf", 13.0f, {}, false },
 };
 enum TypeIndex { kBody, kBodyStrong, kTitle, kHeading, kSmall, kSmallStrong, kLabel, kMono };
@@ -520,7 +520,7 @@ void load(const char* home) {
         }
     }
 
-    // The compiled-in Aster, in the user's mode (light when it has no such mode).
+    // The compiled-in Zandex, in the user's mode (light when it has no such mode).
     ThemeJson* builtin = new ThemeJson;
     if (builtin->parse(kBuiltin, sizeof(kBuiltin) - 1)) {
         if (builtin->member(builtin->member(builtin->root(), "modes"), gMode) < 0) {
@@ -539,7 +539,7 @@ void load(const char* home) {
     const std::size_t named = length_of(path);
     copy(path + named, sizeof(path) - named, ".json");
     if (!apply_file(path, *json, text) && !equal(gName, kDefaultTheme)) {
-        copy(gName, sizeof(gName), kDefaultTheme);   // its file is gone: Aster
+        copy(gName, sizeof(gName), kDefaultTheme);   // its file is gone: Zandex
     }
 
     if (haveUser) {
