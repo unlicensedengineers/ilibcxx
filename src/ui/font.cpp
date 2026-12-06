@@ -91,9 +91,10 @@ namespace ui {
 //   rounded, and pairs are kerned (the font's kern/GPOS tables), so spacing is
 //   even. A glyph is drawn from one of kPhases bitmaps rendered at quarter-
 //   pixel offsets, whichever is nearest its pen position.
-// - The scale is nudged (at most half a pixel of x-height) so the x-height
-//   lands on a whole pixel: lowercase tops and the baseline are then sharp,
-//   as a light autohinter makes them.
+// - Sized by pixel height (Font::load), the scale is nudged (at most half a
+//   pixel of x-height) so the x-height lands on a whole pixel, as a light
+//   autohinter does. Sized by em (load_em, the design's sizes) it is not:
+//   text is then exactly as wide as in Figma.
 // - A monospaced font keeps whole-pixel advances and no kerning, so columns
 //   (the terminal, the editor) stay on a grid.
 // - Any code point can be drawn: a glyph is looked up in the font, then in
@@ -556,12 +557,14 @@ bool Font::load_scaled(const char* path, float fontSize, bool em) {
     data->face = face;
     const stbtt_fontinfo* info = &face->info;
     float scale = em ? stbtt_ScaleForMappingEmToPixels(info, fontSize) : stbtt_ScaleForPixelHeight(info, fontSize);
-    // The x-height on a whole pixel (Inter 13: 7.06 -> 7).
+    // By pixel height: the x-height on a whole pixel (Inter 13: 7.06 -> 7).
+    // By em (the design's sizes) the scale is the font's own, so text is as
+    // wide as in Figma (the nudge made Inter 12 6.8% wider).
     int bx0 = 0;
     int by0 = 0;
     int bx1 = 0;
     int by1 = 0;
-    if (stbtt_GetCodepointBox(info, 'x', &bx0, &by0, &bx1, &by1) && by1 > 0) {
+    if (!em && stbtt_GetCodepointBox(info, 'x', &bx0, &by0, &bx1, &by1) && by1 > 0) {
         const float xHeight = static_cast<float>(by1) * scale;
         const float snapped = std::floor(xHeight + 0.5f);
         if (snapped >= 1.0f) {

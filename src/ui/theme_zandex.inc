@@ -38,6 +38,8 @@ R"zandex(
             "border/default": "#d4d9e2",       // line/strong
             "border/quiet": "#e6e9ef",         // line/quiet
             "border/control": "#8a93a3",       // line/boundary
+            "overlay/bg": "#ffffff",           // surfaces on the wallpaper: the sign-in pill, cards
+            "overlay/border": "#dde1e8",
             "text/primary": "ink",             // ink/primary
             "text/strong": "#3c4454",          // ink/secondary
             "text/secondary": "#5b6474",       // ink/tertiary
@@ -94,6 +96,8 @@ R"zandex(
             "border/default": "#262d3c",
             "border/quiet": "#1b2130",
             "border/control": "#6a7488",
+            "overlay/bg": "#1c2230",
+            "overlay/border": "#2c3344",
             "text/primary": "#ecf0f7",
             "text/strong": "#b7bfcd",
             "text/secondary": "#9ea7b7",

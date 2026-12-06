@@ -275,6 +275,10 @@ public:
     // ".." when wider than rect.
     void text(const Rect& rect, const char* text, const Font& font, Color color,
               std::uint32_t align = AlignLeft | AlignMiddle);
+    // As above with letter spacing: `tracking` px after each character
+    // (Figma's percent x the font size / 100; negative draws closer).
+    void text(int x, int baseline, const char* text, const Font& font, Color color, float tracking);
+    void text(const Rect& rect, const char* text, const Font& font, Color color, std::uint32_t align, float tracking);
 
     // The image at `at`, 1:1, blended by its alpha.
     void image(const Image& image, Point at);
