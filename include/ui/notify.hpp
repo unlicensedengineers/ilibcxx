@@ -5,7 +5,9 @@
 //   user.NAME.notify.<id>.app|icon|title|body|status|action|run|time
 //   user.NAME.notify.unread              how many came since the centre was
 //                                        last opened (the bell's badge)
-// (root's are notify.* without the user part.)
+// (root's are notify.* without the user part.) The desktop trusts none of
+// it: the icon must be a plain icon name, the button only opens an installed
+// app by name.
 //
 //   ui::notify({ .app = "Store", .icon = "package", .title = "Installed",
 //                .body = "Ladybird is ready." });
@@ -24,7 +26,7 @@ struct Notification {
     const char* body = "";
     const char* status = "";   // a warning chip ("Needs a look"), or ""
     const char* action = "";   // the button's label ("Manage space"), or ""
-    const char* run = "";      // the program the button starts, or ""
+    const char* run = "";      // the installed app the button opens (its name, "Settings"), or ""
 };
 
 namespace notify_detail {
