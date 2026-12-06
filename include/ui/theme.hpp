@@ -143,7 +143,7 @@ struct Theme {
     const Font& fontHeading() const;    // heading: SemiBold 20, a page's title
     const Font& fontSmall() const;      // small: Regular 12, status lines, captions
     const Font& fontSmallMedium() const;// small-strong: Medium 12, column headers, field labels
-    const Font& fontLabel() const;      // label: SemiBold 11, section labels in upper case
+    const Font& fontLabel() const;      // label: SemiBold 12, section labels in sentence case
     const Font& fontMono() const;       // mono: JetBrains Mono 13, terminals, code, logs
 
     // Any token or palette colour of the theme by name, also the ones this

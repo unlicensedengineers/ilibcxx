@@ -78,7 +78,7 @@ R"zandex(
             "wallpaper/mark": "#d0d8e4",       // surface/wallpaper-mark
             "wallpaper/accent": "#c3cfe2",     // surface/wallpaper-accent
 
-            "terminal/bg": "bg/surface",
+            "terminal/bg": "bg/canvas",        // the terminal body (Zandex design)
             "terminal/fg": "text/primary",
             "terminal/0": "#383a42", "terminal/1": "#c0473d", "terminal/2": "#2f8a52", "terminal/3": "#8a7612",
             "terminal/4": "#2f6fc0", "terminal/5": "#6a55c9", "terminal/6": "#13848a", "terminal/7": "#a7aebb",
@@ -134,7 +134,7 @@ R"zandex(
             "wallpaper/mark": "#0a0f1a",
             "wallpaper/accent": "#101a30",
 
-            "terminal/bg": "bg/surface",
+            "terminal/bg": "bg/canvas",        // the terminal body (Zandex design)
             "terminal/fg": "text/primary",
             "terminal/0": "#141a25", "terminal/1": "#e9837b", "terminal/2": "#6dbe8a", "terminal/3": "#c4b04f",
             "terminal/4": "#6aa6f0", "terminal/5": "#a794ea", "terminal/6": "#46bcc2", "terminal/7": "#b7bfcd",

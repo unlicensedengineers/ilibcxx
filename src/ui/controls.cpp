@@ -1270,7 +1270,7 @@ void ListBox::paint(Canvas& canvas) {
             draw_row(rows, index, row, selected);
         } else if (row_text) {
             const int x = row.x + 2 * t.padding + 4;
-            const Color colour = selected && sidebar_ ? t.accent : selected ? t.selectionText : t.text;
+            const Color colour = selected ? t.selectionText : sidebar_ ? t.color("text/strong", t.text) : t.text;
             rows.text({ x, row.y, row.right() - x - t.padding, row.height }, row_text(index),
                       selected ? t.fontMedium() : t.font(), colour);
         }
