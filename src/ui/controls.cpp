@@ -779,8 +779,28 @@ void TextBox::select_all() {
 
 void TextBox::paint(Canvas& canvas) {
     const Theme& t = theme();
-    const Font& font = t.font();
+    const Font& font = font_ ? *font_ : t.font();
     const Rect all = { 0, 0, bounds().width, bounds().height };
+    if (plain_) {
+        // The text alone (Notes' lines): no fill, no frame.
+        if (x_of(length_) <= all.width - 2) scroll_ = 0;
+        const int top = (all.height - font.line_height()) / 2;
+        const Color ink = hasTextColor_ ? textColor_ : t.text;
+        Canvas text = canvas.clipped(all);
+        if (length_ == 0 && !focused()) {
+            text.text(-scroll_, top + font.ascent(), placeholder_, font, t.textDisabled);
+        } else {
+            if (focused() && caret_ != anchor_) {
+                const std::size_t from = caret_ < anchor_ ? caret_ : anchor_;
+                const std::size_t to = caret_ < anchor_ ? anchor_ : caret_;
+                text.fill({ -scroll_ + x_of(from), top, x_of(to) - x_of(from), font.line_height() }, t.selection);
+            }
+            text.text(-scroll_, top + font.ascent(), text_, font, ink);
+            if (strike_ && length_) text.fill({ -scroll_, top + font.line_height() / 2, x_of(length_), 1 }, ink);
+        }
+        if (focused()) text.fill({ -scroll_ + x_of(caret_), top, 1, font.line_height() }, t.accent);
+        return;
+    }
     // Aster's field: the canvas colour inside a 3:1 border, 2 px of the
     // accent while typing (the danger colour when wrong); a toolbar field
     // is the subtle fill alone until it has the focus.
@@ -833,7 +853,7 @@ void TextBox::paint(Canvas& canvas) {
 
 int TextBox::x_of(std::size_t index) const {
     if (!password_) {
-        return theme().font().width(text_, index);
+        return (font_ ? *font_ : theme().font()).width(text_, index);
     }
     int n = 0;
     for (std::size_t i = 0; i < index && i < length_; ++i) {
@@ -843,6 +863,7 @@ int TextBox::x_of(std::size_t index) const {
 }
 
 int TextBox::text_left() const {
+    if (plain_) return 0;
     const int padding = theme().padding;
     return icon_ && icon_->valid() ? padding + 2 + icon_->width() + padding / 2 + 2 : 13;   // the design's 13
 }
@@ -859,7 +880,7 @@ std::size_t TextBox::index_at(int x) const {
         }
         return length_;
     }
-    const Font& font = theme().font();
+    const Font& font = font_ ? *font_ : theme().font();
     const int left64 = (text_left() - scroll_) * 64;
     const int at64 = x * 64;
     int pen = 0;
@@ -879,7 +900,12 @@ std::size_t TextBox::index_at(int x) const {
 }
 
 void TextBox::keep_caret_visible() {
-    const int width = bounds().width - text_left() - theme().padding;
+    const int width = bounds().width - text_left() - (plain_ ? 2 : theme().padding);
+    // Not laid out yet, or the text fits: no scrolling.
+    if (width <= 0 || x_of(length_) <= width) {
+        scroll_ = 0;
+        return;
+    }
     const int caretX = x_of(caret_);
     if (caretX - scroll_ > width - 1) {
         scroll_ = caretX - width + 1;
@@ -935,6 +961,7 @@ void TextBox::changed() {
 }
 
 bool TextBox::key_down(const KeyEvent& key) {
+    if (on_key && on_key(key)) return true;
     // Where Ctrl+Left/Right stop: the start of a word.
     auto word_left = [this](std::size_t at) {
         while (at > 0 && !word_char(text_[at - 1])) --at;

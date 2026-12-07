@@ -383,6 +383,12 @@ public:
     // A toolbar field (search, a path): the subtle fill and no border
     // until it has the focus.
     TextBox& set_filled(bool filled) { filled_ = filled; invalidate(); return *this; }
+    // Plain: no fill and no frame, the text alone (a document's line, as in
+    // Notes); with its own font and colour.
+    TextBox& set_plain(bool plain) { plain_ = plain; invalidate(); return *this; }
+    TextBox& set_font(const Font* font) { font_ = font; invalidate(); return *this; }
+    TextBox& set_text_color(Color color) { textColor_ = color; hasTextColor_ = true; invalidate(); return *this; }
+    TextBox& set_strike(bool strike) { strike_ = strike; invalidate(); return *this; }
     // Shows the field as wrong (a red border); the message is the app's.
     TextBox& set_error(bool error) { error_ = error; invalidate(); return *this; }
     // A password: dots instead of the text, which cannot be copied out.
@@ -391,6 +397,11 @@ public:
 
     Callback<void(const char*)> on_change;
     Callback<void(const char*)> on_enter;
+    // A key before the box handles it: true takes it (Notes: Enter, Backspace
+    // on an empty line, Up and Down between lines).
+    Callback<bool(const KeyEvent&)> on_key;
+    std::size_t caret() const { return caret_; }
+    void set_caret(std::size_t at) { caret_ = anchor_ = at > length_ ? length_ : at; invalidate(); }
     Callback<void(bool)> on_focus_change;
 
 protected:
@@ -416,6 +427,11 @@ private:
 
     char text_[kMaxLength + 1] = {};
     char placeholder_[64] = {};
+    const Font* font_ = nullptr;
+    bool plain_ = false;
+    bool strike_ = false;
+    Color textColor_ = {};
+    bool hasTextColor_ = false;
     const Image* icon_ = nullptr;
     bool selectOnFocus_ = false;
     bool filled_ = false;
