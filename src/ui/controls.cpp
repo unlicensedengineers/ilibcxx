@@ -385,8 +385,8 @@ void Button::paint(Canvas& canvas) {
     }
     if (!enabled()) {
         face = t.subtle;
-        text = t.textDim;
-        fill = style != Style::Ghost;
+        text = style == Style::Link || style == Style::Crumb ? t.textDisabled : t.textDim;
+        fill = style != Style::Ghost && style != Style::Link && style != Style::Crumb;
         outline = false;
     }
     if (fill) {
@@ -405,9 +405,11 @@ void Button::paint(Canvas& canvas) {
     if (icon && icon->valid()) {
         // Icon and text from the padding (a toolbar's "New folder"), or
         // centred when the button is wider than they need.
-        const int gap = t.spacing;
+        // A link: the icon at its left edge, 6 to the text (Figma "Rescan").
+        const int gap = style == Style::Link ? 6 : t.spacing;
         const int width = icon->width() + gap + font.width(text_);
-        const int x = width + 2 * t.padding + 4 >= all.width ? t.padding + 2 : (all.width - width) / 2;
+        const int x = style == Style::Link ? (all.width - width) / 2
+                      : width + 2 * t.padding + 4 >= all.width ? t.padding + 2 : (all.width - width) / 2;
         canvas.image(*icon, Point { x, (all.height - icon->height()) / 2 });
         const Rect label = { x + icon->width() + gap, 0, all.width - x - icon->width() - gap, all.height };
         canvas.text(label, text_, font, text, AlignLeft | AlignMiddle);
