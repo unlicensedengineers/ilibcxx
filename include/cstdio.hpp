@@ -42,6 +42,42 @@ inline int vsnprintf(char* buffer, size_t size, const char* format, std::va_list
             continue;
         }
 
+        // Flags and a width: "%02d", "%-8s", "%4u".
+        bool zero_pad = false;
+        bool left = false;
+        while (*current == '0' || *current == '-') {
+            if (*current == '0') zero_pad = true;
+            else left = true;
+            ++current;
+        }
+        size_t width = 0;
+        while (*current >= '0' && *current <= '9') {
+            width = width * 10 + static_cast<size_t>(*current - '0');
+            ++current;
+        }
+        if (left) zero_pad = false;
+        // What a conversion made, padded to the width (zeros after a sign).
+        auto append_padded = [&](const char* data, size_t length, bool numeric) {
+            const size_t fill = width > length ? width - length : 0;
+            if (left) {
+                append_buffer(data, length);
+                for (size_t i = 0; i < fill; ++i) append_char(' ');
+                return;
+            }
+            if (zero_pad && numeric) {
+                size_t start = 0;
+                if (length > 0 && data[0] == '-') {
+                    append_char('-');
+                    start = 1;
+                }
+                for (size_t i = 0; i < fill; ++i) append_char('0');
+                append_buffer(data + start, length - start);
+                return;
+            }
+            for (size_t i = 0; i < fill; ++i) append_char(' ');
+            append_buffer(data, length);
+        };
+
         bool long_long = false;
         if (*current == 'l') {
             ++current;
@@ -61,10 +97,10 @@ inline int vsnprintf(char* buffer, size_t size, const char* format, std::va_list
             if (string == nullptr) {
                 string = "(null)";
             }
-            append_buffer(string, std::strlen(string));
+            append_padded(string, std::strlen(string), false);
         } else if (specifier == 'c') {
             char value = static_cast<char>(va_arg(args, int));
-            append_char(value);
+            append_padded(&value, 1, false);
         } else if (specifier == 'd' || specifier == 'i') {
             long long value = long_long ? va_arg(args, long long) : va_arg(args, int);
             bool negative = value < 0;
@@ -86,7 +122,7 @@ inline int vsnprintf(char* buffer, size_t size, const char* format, std::va_list
                 temp[i] = temp[index - i - 1];
                 temp[index - i - 1] = swap;
             }
-            append_buffer(temp, index);
+            append_padded(temp, index, true);
         } else if (specifier == 'u') {
             unsigned long long value = long_long ? va_arg(args, unsigned long long) : va_arg(args, unsigned int);
             size_t index = 0;
@@ -103,7 +139,7 @@ inline int vsnprintf(char* buffer, size_t size, const char* format, std::va_list
                 temp[i] = temp[index - i - 1];
                 temp[index - i - 1] = swap;
             }
-            append_buffer(temp, index);
+            append_padded(temp, index, true);
         } else if (specifier == 'x' || specifier == 'X' || specifier == 'p') {
             unsigned long long value = specifier == 'p' ? reinterpret_cast<unsigned long long>(va_arg(args, void*)) : (long_long ? va_arg(args, unsigned long long) : va_arg(args, unsigned int));
             const char* digits = specifier == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
@@ -125,7 +161,7 @@ inline int vsnprintf(char* buffer, size_t size, const char* format, std::va_list
                 temp[i] = temp[index - i - 1];
                 temp[index - i - 1] = swap;
             }
-            append_buffer(temp, index);
+            append_padded(temp, index, true);
         } else {
             append_char('%');
             append_char(specifier);
