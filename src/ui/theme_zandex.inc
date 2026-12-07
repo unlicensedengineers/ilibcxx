@@ -71,7 +71,7 @@ R"zandex(
             "shadow": "ink",
             "tooltip/bg": "ink",
             "tooltip/text": "white",
-            "scrim": "ink@32",
+            "scrim": "ink@24",
             "scrollbar/thumb": "border/control@45",
             "scrollbar/thumb-hover": "border/control@75",
             "editor/find": "status/warning-bg",

@@ -383,7 +383,11 @@ void Button::paint(Canvas& canvas) {
         text = over ? t.text : t.textDim;
         break;
     }
-    if (!enabled()) {
+    if (!enabled() && style == Style::Primary) {
+        // The design's disabled primary: the accent, faded (40 %).
+        face = blend(t.window, t.accent, 102);
+        text = t.accentText;
+    } else if (!enabled()) {
         face = t.subtle;
         text = style == Style::Link || style == Style::Crumb ? t.textDisabled : t.textDim;
         fill = style != Style::Ghost && style != Style::Link && style != Style::Crumb;
@@ -590,12 +594,15 @@ void RadioButton::paint(Canvas& canvas) {
     const Theme& t = theme();
     const Rect box = mark_box(bounds());
     const int r = box.width / 2;
-    canvas.fill_rounded(box, r, hovered() && enabled() && !checked_ ? t.controlHover : t.window);
+    // The design's radio: on, a filled accent circle with a 6 px on-accent
+    // dot; off, the window colour with the control line.
     if (checked_) {
-        canvas.frame(box, enabled() ? t.accent : t.border, 2, r);
-        const Rect dot = { box.x + 5, box.y + 5, box.width - 10, box.height - 10 };
-        canvas.fill_rounded(dot, dot.width / 2, enabled() ? (hovered() ? t.accentHover : t.accent) : t.textDisabled);
+        canvas.fill_rounded(box, r, enabled() ? (hovered() ? t.accentHover : t.accent) : t.textDisabled);
+        const int d = 6;
+        const Rect dot = { box.x + (box.width - d) / 2, box.y + (box.height - d) / 2, d, d };
+        canvas.fill_rounded(dot, d / 2, t.accentText);
     } else {
+        canvas.fill_rounded(box, r, hovered() && enabled() ? t.controlHover : t.window);
         canvas.frame(box, enabled() ? t.borderControl : t.border, 1, r);
     }
     mark_label(canvas, bounds(), text_, enabled());
@@ -773,9 +780,10 @@ void TextBox::paint(Canvas& canvas) {
     if (error_) {
         canvas.frame(all, t.danger, 2, t.radius);
     } else if (typing) {
-        canvas.frame(all, t.focus, 2, t.radius);
+        canvas.frame(all, t.accent, 2, t.radius);   // the design: the accent while typing
     } else if (!filled_) {
-        canvas.frame(all, enabled() ? t.borderControl : t.border, 1, t.radius);
+        // The design's field: the line colour (Figma "Field", #d4d9e2).
+        canvas.frame(all, t.border, 1, t.radius);
     }
 
     const int left = text_left();
@@ -827,7 +835,7 @@ int TextBox::x_of(std::size_t index) const {
 
 int TextBox::text_left() const {
     const int padding = theme().padding;
-    return icon_ && icon_->valid() ? padding + 2 + icon_->width() + padding / 2 + 2 : padding;
+    return icon_ && icon_->valid() ? padding + 2 + icon_->width() + padding / 2 + 2 : 13;   // the design's 13
 }
 
 std::size_t TextBox::index_at(int x) const {
