@@ -245,7 +245,9 @@ public:
     // pointed at; Primary: the accent (the window's default button always
     // is); Secondary: the soft accent; Ghost: nothing until pointed at, as
     // set_flat; Danger: a destructive action.
-    enum class Style : std::uint8_t { Standard, Primary, Secondary, Ghost, Danger };
+    // Link: deep-accent text, no fill until hovered; Crumb: a breadcrumb's
+    // small dim text.
+    enum class Style : std::uint8_t { Standard, Primary, Secondary, Ghost, Danger, Link, Crumb };
     Button& set_style(Style style) { style_ = style; invalidate(); return *this; }
     Style style() const { return style_; }
     // A toolbar button: no face or border until the pointer is on it.

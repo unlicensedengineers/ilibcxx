@@ -369,8 +369,18 @@ void Button::paint(Canvas& canvas) {
         fill = over;
         break;
     case Style::Standard:
-        face = down ? t.controlPressed : hovered() ? t.controlHover : t.window;
+        // The design's secondary button: raised, a line around it.
+        face = down ? t.controlPressed : hovered() ? t.controlHover : t.subtle;
         outline = true;
+        break;
+    case Style::Link:
+        face = down ? t.controlPressed : t.controlHover;
+        fill = over;
+        text = t.color("accent/soft-text", t.accent);
+        break;
+    case Style::Crumb:
+        fill = false;
+        text = over ? t.text : t.textDim;
         break;
     }
     if (!enabled()) {
@@ -386,7 +396,7 @@ void Button::paint(Canvas& canvas) {
         canvas.frame(all, t.border, 1, t.radius);
     }
 
-    const Font& font = t.fontMedium();
+    const Font& font = (style == Style::Crumb ? t.fontSmallMedium() : t.fontMedium());
     const Image* icon = !enabled() && disabledIcon_ ? disabledIcon_ : icon_;
     if (icon && icon->valid() && text_[0] == '\0') {
         canvas.image(*icon, Point { (all.width - icon->width()) / 2, (all.height - icon->height()) / 2 });
@@ -674,30 +684,31 @@ Switch& Switch::set_on(bool on) {
 }
 
 Rect Switch::track() const {
-    constexpr int kWidth = 44;
-    constexpr int kHeight = 26;
-    const int x = text_[0] ? bounds().width - kWidth : 0;
-    return { x, (bounds().height - kHeight) / 2, kWidth, kHeight };
+    // The design's toggle, at the right edge (its word to the left).
+    constexpr int kWidth = 36;
+    constexpr int kHeight = 20;
+    return { bounds().width - kWidth, (bounds().height - kHeight) / 2, kWidth, kHeight };
 }
 
 void Switch::paint(Canvas& canvas) {
     const Theme& t = theme();
+    // The design's toggle: 36 x 20 at the right of its track; on in the
+    // accent with an on-accent knob, off raised with a line and a dark knob.
     const Rect tr = track();
-    const int r = tr.height / 2;
+    const int r = 10;
     if (on_) {
         canvas.fill_rounded(tr, r, !enabled() ? t.subtle : hovered() ? t.accentHover : t.accent);
     } else {
         canvas.fill_rounded(tr, r, hovered() && enabled() ? t.controlHover : t.subtle);
-        if (enabled()) {
-            canvas.frame(tr, t.borderControl, 1, r);
-        }
+        canvas.frame(tr, t.borderControl, 1, r);
     }
-    constexpr int kThumb = 20;
-    const int inset = (tr.height - kThumb) / 2;
-    const Rect thumb = { on_ ? tr.right() - inset - kThumb : tr.x + inset, tr.y + inset, kThumb, kThumb };
-    canvas.fill_rounded(thumb, kThumb / 2, on_ || !enabled() ? t.window : t.textDim);
+    constexpr int kThumb = 14;
+    const Rect thumb = { on_ ? tr.right() - 3 - kThumb : tr.x + 3, tr.y + 3, kThumb, kThumb };
+    canvas.fill_rounded(thumb, kThumb / 2, on_ ? t.accentText : t.color("text/strong", t.text));
+    // The word beside it ("On", "Off"): Medium 12, 10 to its left.
     if (text_[0]) {
-        canvas.text({ 0, 0, tr.x - t.padding, bounds().height }, text_, t.font(), enabled() ? t.text : t.textDisabled);
+        canvas.text({ 0, 0, tr.x - 10, bounds().height }, text_, t.fontSmallMedium(),
+                    enabled() ? t.color("text/strong", t.text) : t.textDisabled, AlignRight | AlignMiddle);
     }
 }
 
@@ -1528,19 +1539,14 @@ void Slider::paint(Canvas& canvas) {
     const int left = kSliderThumb / 2;
     const int right = bounds().width - kSliderThumb / 2;
     const Color fill = !enabled() ? t.textDisabled : hovered() || dragging_ ? t.accentHover : t.accent;
-    // The rest of the track: a light bar with the control edge; the part
-    // before the thumb in the accent.
-    canvas.fill_rounded({ left, cy - 3, right - left, 6 }, 3, t.subtle);
-    canvas.frame({ left, cy - 3, right - left, 6 }, t.border, 1, 3);
+    // The design's slider: a 4 px track in the strong line, the part before
+    // the thumb in the accent, a 16 px thumb (on-accent, a 4 px accent ring).
+    canvas.fill_rounded({ left, cy - 2, right - left, 4 }, 2, t.border);
     if (x > left) {
         canvas.fill_rounded({ left, cy - 2, x - left, 4 }, 2, fill);
     }
-    canvas.fill_circle({ x, cy }, kSliderThumb / 2, t.window);
-    canvas.fill_circle({ x, cy }, kSliderThumb / 2 - 3, fill);
-    if (enabled()) {
-        canvas.frame({ x - kSliderThumb / 2, cy - kSliderThumb / 2, kSliderThumb, kSliderThumb }, t.border, 1,
-                     kSliderThumb / 2);
-    }
+    canvas.fill_circle({ x, cy }, 8, fill);
+    canvas.fill_circle({ x, cy }, 4, t.accentText);
 }
 
 Rect Slider::focus_ring(int* radius) const {
@@ -1617,7 +1623,7 @@ const Image& chevron_down() {
     if (made != theme_generation()) {
         made = theme_generation();
         if (image.load_svg(INSTANTOS_ICONS_DIR "chevron-down.svg", 16, 16)) {
-            image.tint(theme().textDim);
+            image.tint(theme().color("text/strong", theme().text));
         }
     }
     return image;
@@ -1842,14 +1848,16 @@ void Select::paint(Canvas& canvas) {
     const Theme& t = theme();
     const Rect all = { 0, 0, bounds().width, bounds().height };
     const bool on = enabled();
-    canvas.fill_rounded(all, t.radius, on && hovered() ? t.canvas : t.window);
-    canvas.frame(all, is_open() ? t.accent : on ? t.borderControl : t.border, is_open() ? 2 : 1, t.radius);
+    // The design's select: raised, a line around it, the value at 13, the
+    // chevron 27 from the right.
+    canvas.fill_rounded(all, t.radius, on && hovered() ? t.controlHover : t.subtle);
+    canvas.frame(all, is_open() ? t.accent : t.border, is_open() ? 2 : 1, t.radius);
     const char* label = selected_ >= 0 ? items_[selected_] : placeholder_;
-    canvas.text({ 12, 0, bounds().width - 44, bounds().height }, label, t.font(),
+    canvas.text({ 13, 0, bounds().width - 44, bounds().height }, label, t.font(),
                 !on ? t.textDisabled : selected_ >= 0 ? t.text : t.textDim);
     const Image& chevron = chevron_down();
     if (chevron.valid()) {
-        canvas.image(chevron, Point { bounds().width - 28, (bounds().height - 16) / 2 });
+        canvas.image(chevron, Point { bounds().width - 27, (bounds().height - 16) / 2 });
     }
 }
 
