@@ -382,6 +382,15 @@ void Button::paint(Canvas& canvas) {
         fill = false;
         text = over ? t.text : t.textDim;
         break;
+    case Style::OnAccent:
+        face = down ? blend(t.accentText, t.accent, 40) : hovered() ? blend(t.accentText, t.accent, 20) : t.accentText;
+        text = t.color("accent/soft-text", t.accent);
+        break;
+    case Style::GhostOnAccent:
+        face = blend(t.color("accent/soft-text", t.accent), t.accentText, 40);
+        fill = over;
+        text = t.accentText;
+        break;
     }
     if (!enabled() && style == Style::Primary) {
         // The design's disabled primary: the accent, faded (40 %).

@@ -247,7 +247,9 @@ public:
     // set_flat; Danger: a destructive action.
     // Link: deep-accent text, no fill until hovered; Crumb: a breadcrumb's
     // small dim text.
-    enum class Style : std::uint8_t { Standard, Primary, Secondary, Ghost, Danger, Link, Crumb };
+    // OnAccent / GhostOnAccent: on the deep accent (the Store's editor's
+    // pick): the light fill with deep-accent text, or light text alone.
+    enum class Style : std::uint8_t { Standard, Primary, Secondary, Ghost, Danger, Link, Crumb, OnAccent, GhostOnAccent };
     Button& set_style(Style style) { style_ = style; invalidate(); return *this; }
     Style style() const { return style_; }
     // A toolbar button: no face or border until the pointer is on it.
