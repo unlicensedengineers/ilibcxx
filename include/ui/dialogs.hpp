@@ -33,6 +33,9 @@ protected:
     void close_sheet();
     // Where the card is, in the sheet's coordinates (the whole window).
     const Rect& card() const { return card_; }
+    // A band of this height at the card's bottom (the actions, on the
+    // chrome colour with a line above), 0 for none.
+    void set_footer(int height) { footer_ = height; invalidate(); }
     // Places the sheet's controls in card(); called on open and on resizes.
     virtual void place() {}
     void paint(Canvas& canvas) override;
@@ -41,6 +44,7 @@ protected:
 private:
     Size cardSize_ = {};
     Rect card_ = {};
+    int footer_ = 0;
     Control* previousFocus_ = nullptr;
     Button* previousDefault_ = nullptr;
     Button* previousCancel_ = nullptr;

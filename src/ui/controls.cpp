@@ -369,14 +369,37 @@ void Button::paint(Canvas& canvas) {
         fill = over;
         break;
     case Style::Standard:
-        face = down ? t.controlPressed : hovered() ? t.controlHover : t.window;
+        // The design's secondary button: raised, a line around it.
+        face = down ? t.controlPressed : hovered() ? t.controlHover : t.subtle;
         outline = true;
         break;
+    case Style::Link:
+        face = down ? t.controlPressed : t.controlHover;
+        fill = over;
+        text = t.color("accent/soft-text", t.accent);
+        break;
+    case Style::Crumb:
+        fill = false;
+        text = over ? t.text : t.textDim;
+        break;
+    case Style::OnAccent:
+        face = down ? blend(t.accentText, t.accent, 40) : hovered() ? blend(t.accentText, t.accent, 20) : t.accentText;
+        text = t.color("accent/soft-text", t.accent);
+        break;
+    case Style::GhostOnAccent:
+        face = blend(t.color("accent/soft-text", t.accent), t.accentText, 40);
+        fill = over;
+        text = t.accentText;
+        break;
     }
-    if (!enabled()) {
+    if (!enabled() && style == Style::Primary) {
+        // The design's disabled primary: the accent, faded (40 %).
+        face = blend(t.window, t.accent, 102);
+        text = t.accentText;
+    } else if (!enabled()) {
         face = t.subtle;
-        text = t.textDim;
-        fill = style != Style::Ghost;
+        text = style == Style::Link || style == Style::Crumb ? t.textDisabled : t.textDim;
+        fill = style != Style::Ghost && style != Style::Link && style != Style::Crumb;
         outline = false;
     }
     if (fill) {
@@ -386,7 +409,7 @@ void Button::paint(Canvas& canvas) {
         canvas.frame(all, t.border, 1, t.radius);
     }
 
-    const Font& font = t.fontMedium();
+    const Font& font = (style == Style::Crumb ? t.fontSmallMedium() : t.fontMedium());
     const Image* icon = !enabled() && disabledIcon_ ? disabledIcon_ : icon_;
     if (icon && icon->valid() && text_[0] == '\0') {
         canvas.image(*icon, Point { (all.width - icon->width()) / 2, (all.height - icon->height()) / 2 });
@@ -395,9 +418,11 @@ void Button::paint(Canvas& canvas) {
     if (icon && icon->valid()) {
         // Icon and text from the padding (a toolbar's "New folder"), or
         // centred when the button is wider than they need.
-        const int gap = t.spacing;
+        // A link: the icon at its left edge, 6 to the text (Figma "Rescan").
+        const int gap = style == Style::Link ? 6 : t.spacing;
         const int width = icon->width() + gap + font.width(text_);
-        const int x = width + 2 * t.padding + 4 >= all.width ? t.padding + 2 : (all.width - width) / 2;
+        const int x = style == Style::Link ? (all.width - width) / 2
+                      : width + 2 * t.padding + 4 >= all.width ? t.padding + 2 : (all.width - width) / 2;
         canvas.image(*icon, Point { x, (all.height - icon->height()) / 2 });
         const Rect label = { x + icon->width() + gap, 0, all.width - x - icon->width() - gap, all.height };
         canvas.text(label, text_, font, text, AlignLeft | AlignMiddle);
@@ -578,12 +603,15 @@ void RadioButton::paint(Canvas& canvas) {
     const Theme& t = theme();
     const Rect box = mark_box(bounds());
     const int r = box.width / 2;
-    canvas.fill_rounded(box, r, hovered() && enabled() && !checked_ ? t.controlHover : t.window);
+    // The design's radio: on, a filled accent circle with a 6 px on-accent
+    // dot; off, the window colour with the control line.
     if (checked_) {
-        canvas.frame(box, enabled() ? t.accent : t.border, 2, r);
-        const Rect dot = { box.x + 5, box.y + 5, box.width - 10, box.height - 10 };
-        canvas.fill_rounded(dot, dot.width / 2, enabled() ? (hovered() ? t.accentHover : t.accent) : t.textDisabled);
+        canvas.fill_rounded(box, r, enabled() ? (hovered() ? t.accentHover : t.accent) : t.textDisabled);
+        const int d = 6;
+        const Rect dot = { box.x + (box.width - d) / 2, box.y + (box.height - d) / 2, d, d };
+        canvas.fill_rounded(dot, d / 2, t.accentText);
     } else {
+        canvas.fill_rounded(box, r, hovered() && enabled() ? t.controlHover : t.window);
         canvas.frame(box, enabled() ? t.borderControl : t.border, 1, r);
     }
     mark_label(canvas, bounds(), text_, enabled());
@@ -674,30 +702,31 @@ Switch& Switch::set_on(bool on) {
 }
 
 Rect Switch::track() const {
-    constexpr int kWidth = 44;
-    constexpr int kHeight = 26;
-    const int x = text_[0] ? bounds().width - kWidth : 0;
-    return { x, (bounds().height - kHeight) / 2, kWidth, kHeight };
+    // The design's toggle, at the right edge (its word to the left).
+    constexpr int kWidth = 36;
+    constexpr int kHeight = 20;
+    return { bounds().width - kWidth, (bounds().height - kHeight) / 2, kWidth, kHeight };
 }
 
 void Switch::paint(Canvas& canvas) {
     const Theme& t = theme();
+    // The design's toggle: 36 x 20 at the right of its track; on in the
+    // accent with an on-accent knob, off raised with a line and a dark knob.
     const Rect tr = track();
-    const int r = tr.height / 2;
+    const int r = 10;
     if (on_) {
         canvas.fill_rounded(tr, r, !enabled() ? t.subtle : hovered() ? t.accentHover : t.accent);
     } else {
         canvas.fill_rounded(tr, r, hovered() && enabled() ? t.controlHover : t.subtle);
-        if (enabled()) {
-            canvas.frame(tr, t.borderControl, 1, r);
-        }
+        canvas.frame(tr, t.borderControl, 1, r);
     }
-    constexpr int kThumb = 20;
-    const int inset = (tr.height - kThumb) / 2;
-    const Rect thumb = { on_ ? tr.right() - inset - kThumb : tr.x + inset, tr.y + inset, kThumb, kThumb };
-    canvas.fill_rounded(thumb, kThumb / 2, on_ || !enabled() ? t.window : t.textDim);
+    constexpr int kThumb = 14;
+    const Rect thumb = { on_ ? tr.right() - 3 - kThumb : tr.x + 3, tr.y + 3, kThumb, kThumb };
+    canvas.fill_rounded(thumb, kThumb / 2, on_ ? t.accentText : t.color("text/strong", t.text));
+    // The word beside it ("On", "Off"): Medium 12, 10 to its left.
     if (text_[0]) {
-        canvas.text({ 0, 0, tr.x - t.padding, bounds().height }, text_, t.font(), enabled() ? t.text : t.textDisabled);
+        canvas.text({ 0, 0, tr.x - 10, bounds().height }, text_, t.fontSmallMedium(),
+                    enabled() ? t.color("text/strong", t.text) : t.textDisabled, AlignRight | AlignMiddle);
     }
 }
 
@@ -750,8 +779,28 @@ void TextBox::select_all() {
 
 void TextBox::paint(Canvas& canvas) {
     const Theme& t = theme();
-    const Font& font = t.font();
+    const Font& font = font_ ? *font_ : t.font();
     const Rect all = { 0, 0, bounds().width, bounds().height };
+    if (plain_) {
+        // The text alone (Notes' lines): no fill, no frame.
+        if (x_of(length_) <= all.width - 2) scroll_ = 0;
+        const int top = (all.height - font.line_height()) / 2;
+        const Color ink = hasTextColor_ ? textColor_ : t.text;
+        Canvas text = canvas.clipped(all);
+        if (length_ == 0 && !focused()) {
+            text.text(-scroll_, top + font.ascent(), placeholder_, font, t.textDisabled);
+        } else {
+            if (focused() && caret_ != anchor_) {
+                const std::size_t from = caret_ < anchor_ ? caret_ : anchor_;
+                const std::size_t to = caret_ < anchor_ ? anchor_ : caret_;
+                text.fill({ -scroll_ + x_of(from), top, x_of(to) - x_of(from), font.line_height() }, t.selection);
+            }
+            text.text(-scroll_, top + font.ascent(), text_, font, ink);
+            if (strike_ && length_) text.fill({ -scroll_, top + font.line_height() / 2, x_of(length_), 1 }, ink);
+        }
+        if (focused()) text.fill({ -scroll_ + x_of(caret_), top, 1, font.line_height() }, t.accent);
+        return;
+    }
     // Aster's field: the canvas colour inside a 3:1 border, 2 px of the
     // accent while typing (the danger colour when wrong); a toolbar field
     // is the subtle fill alone until it has the focus.
@@ -760,9 +809,10 @@ void TextBox::paint(Canvas& canvas) {
     if (error_) {
         canvas.frame(all, t.danger, 2, t.radius);
     } else if (typing) {
-        canvas.frame(all, t.focus, 2, t.radius);
+        canvas.frame(all, t.accent, 2, t.radius);   // the design: the accent while typing
     } else if (!filled_) {
-        canvas.frame(all, enabled() ? t.borderControl : t.border, 1, t.radius);
+        // The design's field: the line colour (Figma "Field", #d4d9e2).
+        canvas.frame(all, t.border, 1, t.radius);
     }
 
     const int left = text_left();
@@ -803,7 +853,7 @@ void TextBox::paint(Canvas& canvas) {
 
 int TextBox::x_of(std::size_t index) const {
     if (!password_) {
-        return theme().font().width(text_, index);
+        return (font_ ? *font_ : theme().font()).width(text_, index);
     }
     int n = 0;
     for (std::size_t i = 0; i < index && i < length_; ++i) {
@@ -813,8 +863,9 @@ int TextBox::x_of(std::size_t index) const {
 }
 
 int TextBox::text_left() const {
+    if (plain_) return 0;
     const int padding = theme().padding;
-    return icon_ && icon_->valid() ? padding + 2 + icon_->width() + padding / 2 + 2 : padding;
+    return icon_ && icon_->valid() ? padding + 2 + icon_->width() + padding / 2 + 2 : 13;   // the design's 13
 }
 
 std::size_t TextBox::index_at(int x) const {
@@ -829,7 +880,7 @@ std::size_t TextBox::index_at(int x) const {
         }
         return length_;
     }
-    const Font& font = theme().font();
+    const Font& font = font_ ? *font_ : theme().font();
     const int left64 = (text_left() - scroll_) * 64;
     const int at64 = x * 64;
     int pen = 0;
@@ -849,7 +900,12 @@ std::size_t TextBox::index_at(int x) const {
 }
 
 void TextBox::keep_caret_visible() {
-    const int width = bounds().width - text_left() - theme().padding;
+    const int width = bounds().width - text_left() - (plain_ ? 2 : theme().padding);
+    // Not laid out yet, or the text fits: no scrolling.
+    if (width <= 0 || x_of(length_) <= width) {
+        scroll_ = 0;
+        return;
+    }
     const int caretX = x_of(caret_);
     if (caretX - scroll_ > width - 1) {
         scroll_ = caretX - width + 1;
@@ -905,6 +961,7 @@ void TextBox::changed() {
 }
 
 bool TextBox::key_down(const KeyEvent& key) {
+    if (on_key && on_key(key)) return true;
     // Where Ctrl+Left/Right stop: the start of a word.
     auto word_left = [this](std::size_t at) {
         while (at > 0 && !word_char(text_[at - 1])) --at;
@@ -1270,7 +1327,7 @@ void ListBox::paint(Canvas& canvas) {
             draw_row(rows, index, row, selected);
         } else if (row_text) {
             const int x = row.x + 2 * t.padding + 4;
-            const Color colour = selected && sidebar_ ? t.accent : selected ? t.selectionText : t.text;
+            const Color colour = selected ? t.selectionText : sidebar_ ? t.color("text/strong", t.text) : t.text;
             rows.text({ x, row.y, row.right() - x - t.padding, row.height }, row_text(index),
                       selected ? t.fontMedium() : t.font(), colour);
         }
@@ -1528,19 +1585,14 @@ void Slider::paint(Canvas& canvas) {
     const int left = kSliderThumb / 2;
     const int right = bounds().width - kSliderThumb / 2;
     const Color fill = !enabled() ? t.textDisabled : hovered() || dragging_ ? t.accentHover : t.accent;
-    // The rest of the track: a light bar with the control edge; the part
-    // before the thumb in the accent.
-    canvas.fill_rounded({ left, cy - 3, right - left, 6 }, 3, t.subtle);
-    canvas.frame({ left, cy - 3, right - left, 6 }, t.border, 1, 3);
+    // The design's slider: a 4 px track in the strong line, the part before
+    // the thumb in the accent, a 16 px thumb (on-accent, a 4 px accent ring).
+    canvas.fill_rounded({ left, cy - 2, right - left, 4 }, 2, t.border);
     if (x > left) {
         canvas.fill_rounded({ left, cy - 2, x - left, 4 }, 2, fill);
     }
-    canvas.fill_circle({ x, cy }, kSliderThumb / 2, t.window);
-    canvas.fill_circle({ x, cy }, kSliderThumb / 2 - 3, fill);
-    if (enabled()) {
-        canvas.frame({ x - kSliderThumb / 2, cy - kSliderThumb / 2, kSliderThumb, kSliderThumb }, t.border, 1,
-                     kSliderThumb / 2);
-    }
+    canvas.fill_circle({ x, cy }, 8, fill);
+    canvas.fill_circle({ x, cy }, 4, t.accentText);
 }
 
 Rect Slider::focus_ring(int* radius) const {
@@ -1617,7 +1669,7 @@ const Image& chevron_down() {
     if (made != theme_generation()) {
         made = theme_generation();
         if (image.load_svg(INSTANTOS_ICONS_DIR "chevron-down.svg", 16, 16)) {
-            image.tint(theme().textDim);
+            image.tint(theme().color("text/strong", theme().text));
         }
     }
     return image;
@@ -1842,14 +1894,16 @@ void Select::paint(Canvas& canvas) {
     const Theme& t = theme();
     const Rect all = { 0, 0, bounds().width, bounds().height };
     const bool on = enabled();
-    canvas.fill_rounded(all, t.radius, on && hovered() ? t.canvas : t.window);
-    canvas.frame(all, is_open() ? t.accent : on ? t.borderControl : t.border, is_open() ? 2 : 1, t.radius);
+    // The design's select: raised, a line around it, the value at 13, the
+    // chevron 27 from the right.
+    canvas.fill_rounded(all, t.radius, on && hovered() ? t.controlHover : t.subtle);
+    canvas.frame(all, is_open() ? t.accent : t.border, is_open() ? 2 : 1, t.radius);
     const char* label = selected_ >= 0 ? items_[selected_] : placeholder_;
-    canvas.text({ 12, 0, bounds().width - 44, bounds().height }, label, t.font(),
+    canvas.text({ 13, 0, bounds().width - 44, bounds().height }, label, t.font(),
                 !on ? t.textDisabled : selected_ >= 0 ? t.text : t.textDim);
     const Image& chevron = chevron_down();
     if (chevron.valid()) {
-        canvas.image(chevron, Point { bounds().width - 28, (bounds().height - 16) / 2 });
+        canvas.image(chevron, Point { bounds().width - 27, (bounds().height - 16) / 2 });
     }
 }
 

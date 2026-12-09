@@ -378,9 +378,14 @@ void Canvas::gradient(const Rect& rect, Color first, Color last, bool vertical) 
 }
 
 void Canvas::text(int x, int baseline, const char* text, const Font& font, Color color) {
+    this->text(x, baseline, text, font, color, 0.0f);
+}
+
+void Canvas::text(int x, int baseline, const char* text, const Font& font, Color color, float tracking) {
     if (!font.valid() || !text || color.a == 0) {
         return;
     }
+    const int tracking64 = static_cast<int>(tracking * 64.0f + (tracking < 0 ? -0.5f : 0.5f));
     // The pen moves in 1/64 px (Font's layout); each glyph is drawn from the
     // bitmap rendered nearest its fraction of a pixel.
     const int startX = x + originX_;
@@ -415,8 +420,39 @@ void Canvas::text(int x, int baseline, const char* text, const Font& font, Color
                 }
             }
         }
-        pen += font.advance64(ch);
+        pen += font.advance64(ch) + tracking64;
     }
+}
+
+void Canvas::text(const Rect& rect, const char* text, const Font& font, Color color, std::uint32_t align,
+                  float tracking) {
+    if (tracking == 0.0f) {
+        this->text(rect, text, font, color, align);
+        return;
+    }
+    if (!font.valid() || !text) {
+        return;
+    }
+    int count = 0;
+    for (std::size_t i = 0; text[i] != '\0';) {
+        Font::next_codepoint(text, &i);
+        ++count;
+    }
+    const int width = (font.width64(text, static_cast<std::size_t>(-1)) +
+                       static_cast<int>(tracking * 64.0f) * count + 32) >> 6;
+    int x = rect.x;
+    if ((align & 3U) == AlignCenter) {
+        x += (rect.width - width) / 2;
+    } else if ((align & 3U) == AlignRight) {
+        x += rect.width - width;
+    }
+    int top = rect.y;
+    if ((align & 12U) == AlignMiddle) {
+        top += (rect.height - font.line_height()) / 2;
+    } else if ((align & 12U) == AlignBottom) {
+        top += rect.height - font.line_height();
+    }
+    clipped(rect).text(x, top + font.ascent(), text, font, color, tracking);
 }
 
 void Canvas::text(const Rect& rect, const char* text, const Font& font, Color color, std::uint32_t align) {

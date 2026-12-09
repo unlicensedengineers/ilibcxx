@@ -245,7 +245,11 @@ public:
     // pointed at; Primary: the accent (the window's default button always
     // is); Secondary: the soft accent; Ghost: nothing until pointed at, as
     // set_flat; Danger: a destructive action.
-    enum class Style : std::uint8_t { Standard, Primary, Secondary, Ghost, Danger };
+    // Link: deep-accent text, no fill until hovered; Crumb: a breadcrumb's
+    // small dim text.
+    // OnAccent / GhostOnAccent: on the deep accent (the Store's editor's
+    // pick): the light fill with deep-accent text, or light text alone.
+    enum class Style : std::uint8_t { Standard, Primary, Secondary, Ghost, Danger, Link, Crumb, OnAccent, GhostOnAccent };
     Button& set_style(Style style) { style_ = style; invalidate(); return *this; }
     Style style() const { return style_; }
     // A toolbar button: no face or border until the pointer is on it.
@@ -379,6 +383,12 @@ public:
     // A toolbar field (search, a path): the subtle fill and no border
     // until it has the focus.
     TextBox& set_filled(bool filled) { filled_ = filled; invalidate(); return *this; }
+    // Plain: no fill and no frame, the text alone (a document's line, as in
+    // Notes); with its own font and colour.
+    TextBox& set_plain(bool plain) { plain_ = plain; invalidate(); return *this; }
+    TextBox& set_font(const Font* font) { font_ = font; invalidate(); return *this; }
+    TextBox& set_text_color(Color color) { textColor_ = color; hasTextColor_ = true; invalidate(); return *this; }
+    TextBox& set_strike(bool strike) { strike_ = strike; invalidate(); return *this; }
     // Shows the field as wrong (a red border); the message is the app's.
     TextBox& set_error(bool error) { error_ = error; invalidate(); return *this; }
     // A password: dots instead of the text, which cannot be copied out.
@@ -387,6 +397,11 @@ public:
 
     Callback<void(const char*)> on_change;
     Callback<void(const char*)> on_enter;
+    // A key before the box handles it: true takes it (Notes: Enter, Backspace
+    // on an empty line, Up and Down between lines).
+    Callback<bool(const KeyEvent&)> on_key;
+    std::size_t caret() const { return caret_; }
+    void set_caret(std::size_t at) { caret_ = anchor_ = at > length_ ? length_ : at; invalidate(); }
     Callback<void(bool)> on_focus_change;
 
 protected:
@@ -412,6 +427,11 @@ private:
 
     char text_[kMaxLength + 1] = {};
     char placeholder_[64] = {};
+    const Font* font_ = nullptr;
+    bool plain_ = false;
+    bool strike_ = false;
+    Color textColor_ = {};
+    bool hasTextColor_ = false;
     const Image* icon_ = nullptr;
     bool selectOnFocus_ = false;
     bool filled_ = false;

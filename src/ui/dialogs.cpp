@@ -1,3 +1,4 @@
+#include <ui/shadow.hpp>
 #include <ui/dialogs.hpp>
 
 #include <cstring.hpp>
@@ -92,11 +93,23 @@ void Sheet::resized() {
     place();
 }
 
+// The design's dialog (Figma "Dialog · …"): the scrim, the card on the
+// overlay colours with its two shadows (56/24 at 14 %, 6/2 at 8 %), radius
+// 12, and the actions' band.
 void Sheet::paint(Canvas& canvas) {
     const Theme& t = theme();
     canvas.fill({ 0, 0, bounds().width, bounds().height }, t.scrim);
-    canvas.fill_rounded(card_, t.cardRadius, t.window);
-    canvas.frame(card_, t.border, 1, t.cardRadius);
+    const Color shadow = t.dark ? Color { 0, 0, 0, 255 } : Color { 0x17, 0x0f, 0x0b, 255 };
+    draw_drop_shadow(canvas, card_, 12, 56, 24, shadow, 0.14f);
+    draw_drop_shadow(canvas, card_, 12, 6, 2, shadow, 0.08f);
+    canvas.fill_rounded(card_, 12, t.color("overlay/bg", t.window));
+    if (footer_ > 0) {
+        const Rect band = { card_.x, card_.bottom() - footer_, card_.width, footer_ };
+        canvas.fill_rounded(band, 12, t.color("bg/chrome", t.canvas));
+        canvas.fill({ band.x, band.y, band.width, 12 }, t.color("bg/chrome", t.canvas));
+        canvas.fill({ band.x, band.y, band.width, 1 }, t.color("overlay/border", t.border));
+    }
+    canvas.frame(card_, t.color("overlay/border", t.border), 1, 12);
 }
 
 // ---- MessageSheet ------------------------------------------------------------------

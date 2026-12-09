@@ -7,8 +7,8 @@
 // /System/Themes/<Name>.json holds a palette of named colours and, per mode
 // (light, dark), tokens that name palette colours or other tokens, plus
 // geometry and type. The user's choice and overrides are
-// ~/.config/theme.json ({ "theme": "Aster", "mode": "dark", "palette": {...},
-// "tokens": {...} }). Aster is compiled in, so a system without the files
+// ~/.config/theme.json ({ "theme": "Zandex", "mode": "dark", "palette": {...},
+// "tokens": {...} }). Zandex is compiled in, so a system without the files
 // still looks right. Each field below is the token named in its comment.
 
 #include <ui/graphics.hpp>
@@ -143,7 +143,7 @@ struct Theme {
     const Font& fontHeading() const;    // heading: SemiBold 20, a page's title
     const Font& fontSmall() const;      // small: Regular 12, status lines, captions
     const Font& fontSmallMedium() const;// small-strong: Medium 12, column headers, field labels
-    const Font& fontLabel() const;      // label: SemiBold 11, section labels in upper case
+    const Font& fontLabel() const;      // label: SemiBold 12, section labels in sentence case
     const Font& fontMono() const;       // mono: JetBrains Mono 13, terminals, code, logs
 
     // Any token or palette colour of the theme by name, also the ones this
@@ -151,7 +151,7 @@ struct Theme {
     Color color(const char* name, Color fallback) const;
     // A "geometry" value by name, or `fallback`.
     int metric(const char* name, int fallback) const;
-    // The theme's name ("Aster") and mode ("light", "dark").
+    // The theme's name ("Zandex") and mode ("light", "dark").
     const char* name() const;
     const char* mode() const;
     // The accent colours the theme offers, and the chosen one's id (the
