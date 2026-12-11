@@ -212,7 +212,11 @@ enum WindowStateFlags : std::uint32_t {
     // while it is on top.
     WindowStateFullscreen = 1 << 4,
     // Its owner asked for fullscreen (RequestFullscreen) and has not left it.
-    WindowStateWantsFullscreen = 1 << 5
+    WindowStateWantsFullscreen = 1 << 5,
+    // Its owner asked for the pointer (RequestPointerLock): while the window
+    // has the focus the compositor hides the pointer and sends it every
+    // pointer event (deltaX/deltaY are the motion; x, y stay put).
+    WindowStateWantsPointerLock = 1 << 6
 };
 
 // CompositorCreateWindow's flags.
@@ -249,7 +253,14 @@ enum class WindowControlAction : std::uint32_t {
     PopupShow = 11,
     PopupHide = 12,
     // The owner, on any window of its own: as Minimize.
-    RequestMinimize = 13
+    RequestMinimize = 13,
+    // The owner, on a window of its own: set or clear
+    // WindowStateWantsPointerLock (relative mouse for games).
+    RequestPointerLock = 14,
+    ReleasePointerLock = 15,
+    // The owner (or the compositor), on a focused window: the pointer to
+    // (x, y) of its content (maxXY = x | y << 32); a Move event follows.
+    WarpPointer = 16
 };
 
 struct WindowInfo {
@@ -758,6 +769,8 @@ enum class Syscall : uint64_t {
     WindowShare,           // 192: (op, arg) 0: the id of the caller's window handle arg; 1: a drawing handle to window id arg (its owner process or a descendant)
     Vmo,                   // 193: (op, a, b, c, d) virtual memory objects (VmoOp; plans/objects.md)
     Handle,                // 194: (op, a, b, c) handles themselves (HandleOp): duplicate with fewer rights, replace, send, info
+    PRead,                 // 195: (handle, buffer, count, offset) read at offset; the handle's own offset stays (pread)
+    PWrite,                // 196: (handle, buffer, count, offset) write at offset; the handle's own offset stays (pwrite)
 };
 
 // Vmo (193): memory as an object held by handle (<instantos/vmo.h>). A new
@@ -961,6 +974,7 @@ constexpr uint32_t kSysStatsMaxCpus = 16;
 enum SysStatsOp : uint64_t {
     SysStatsSystem = 0,
     SysStatsProcesses = 1,
+    SysStatsCpuTime = 2,   // (tid, which): a CPU-time clock in ns; see the kernel header
 };
 
 struct SysStatsInfo {
