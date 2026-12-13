@@ -1,5 +1,10 @@
 #include <cstdlib.hpp>
 #include <runtime.hpp>
+#include <zandex/abi.h>
+
+// Programs started from here are native (plans/native-abi.md): the kernel reads
+// this note at spawn and exec.
+ZDEX_NATIVE_NOTE;
 
 // The environment (libinstant's getenv reads it).
 extern "C" void __instant_set_environ(char** envp) noexcept;

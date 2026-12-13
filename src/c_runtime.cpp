@@ -1,5 +1,9 @@
 #include <cstdlib.hpp>
 
+// C programs built against libinstant (TinyCC, the OS's gcc) are ports and
+// user code written to POSIX: they carry no Zandex note and run posix
+// (plans/native-abi.md). One that wants to be native adds ZDEX_NATIVE_NOTE.
+
 extern "C" int main(int argc, char** argv);
 
 extern "C" [[noreturn]] void userland_c_entry(unsigned long long argc, char** argv, char** envp) noexcept {

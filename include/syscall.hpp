@@ -544,7 +544,12 @@ enum class HandleType : uint16_t {
     Pipe,
     Socket,
     Audio,
-    Vmo
+    Vmo,
+    Port,
+    Event,
+    Channel,
+    Job,
+    Directory
 };
 
 inline constexpr std::uint64_t HANDLE_TYPE_SHIFT = 48;
