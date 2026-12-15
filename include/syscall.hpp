@@ -69,6 +69,24 @@ struct NetConfig {
     char device[16];               // driver of the NIC in use ("e1000", "rtl8168h", ...), "" if none
 };
 
+// A NIC's driver and link, read with NetLinkInfo (from the driver's answers to
+// Linux's SIOCETHTOOL where it gives them, else what every NIC can say).
+struct NetLinkInfo {
+    char ifname[16];       // "eth0", "wlan0"
+    char driver[32];       // "e1000", "virtio-net" ...
+    char version[32];      // the driver's version, "" if it gives none
+    char firmware[32];     // the NIC's firmware, "" if none
+    char bus[32];          // "0000:00:03.0", "" if unknown
+    uint32_t linkUp;       // 1 with a link
+    uint32_t speedMbps;    // 0 when unknown (no link, or the driver does not say)
+    uint8_t duplex;        // 0 half, 1 full, 0xff unknown
+    uint8_t autoneg;       // 1 when the speed was negotiated
+    uint8_t port;          // Linux's PORT_*: 0 twisted pair, 3 fibre ..., 0xff unknown
+    uint8_t reserved;
+    uint8_t mac[6];
+    uint8_t reserved2[2];
+};
+
 struct ProcInfoEntry {
     uint32_t pid;
     uint32_t parentPID;
@@ -780,6 +798,7 @@ enum class Syscall : uint64_t {
     Handle,                // 194: (op, a, b, c) handles themselves (HandleOp): duplicate with fewer rights, replace, send, info
     PRead,                 // 195: (handle, buffer, count, offset) read at offset; the handle's own offset stays (pread)
     PWrite,                // 196: (handle, buffer, count, offset) write at offset; the handle's own offset stays (pwrite)
+    NetLinkInfo,           // 197: (name, NetLinkInfo*) a NIC's driver, speed and duplex; name null or "" for the one in use
 };
 
 // Vmo (193): memory as an object held by handle (<instantos/vmo.h>). A new
