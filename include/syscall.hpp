@@ -799,6 +799,7 @@ enum class Syscall : uint64_t {
     PRead,                 // 195: (handle, buffer, count, offset) read at offset; the handle's own offset stays (pread)
     PWrite,                // 196: (handle, buffer, count, offset) write at offset; the handle's own offset stays (pwrite)
     NetLinkInfo,           // 197: (name, NetLinkInfo*) a NIC's driver, speed and duplex; name null or "" for the one in use
+    PosixTimer,            // 198: (op, a, b, c, d) POSIX timers (timer_create ...)
 };
 
 // Vmo (193): memory as an object held by handle (<instantos/vmo.h>). A new
