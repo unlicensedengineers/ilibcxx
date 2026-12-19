@@ -1241,10 +1241,119 @@ void ListBox::update_scroll_bar() {
     scrollBar_.set_value(top_);
 }
 
+ListBox::~ListBox() {
+    delete[] marks_;
+}
+
+ListBox& ListBox::set_multiple(bool multiple) {
+    multiple_ = multiple;
+    set_count(count_);
+    if (multiple_ && selected_ >= 0) {
+        mark_only(selected_);
+    }
+    invalidate();
+    return *this;
+}
+
+bool ListBox::marked(int row) const {
+    if (row < 0 || row >= count_) {
+        return false;
+    }
+    if (!multiple_) {
+        return row == selected_;
+    }
+    return marks_ && row < marksSize_ && marks_[row] != 0;
+}
+
+int ListBox::marked_count() const {
+    int n = 0;
+    for (int row = 0; row < count_; ++row) {
+        n += marked(row) ? 1 : 0;
+    }
+    return n;
+}
+
+ListBox& ListBox::mark_all() {
+    if (multiple_) {
+        mark_range(0, count_ - 1);
+        if (on_select && selected_ >= 0) {
+            on_select(selected_);
+        }
+    }
+    return *this;
+}
+
+void ListBox::mark_only(int row) {
+    if (!multiple_ || !marks_) {
+        return;
+    }
+    for (int i = 0; i < marksSize_; ++i) {
+        marks_[i] = 0;
+    }
+    if (row >= 0 && row < marksSize_) {
+        marks_[row] = 1;
+    }
+    invalidate();
+}
+
+void ListBox::mark_range(int from, int to) {
+    if (!multiple_ || !marks_) {
+        return;
+    }
+    if (from > to) {
+        const int t = from; from = to; to = t;
+    }
+    for (int i = 0; i < marksSize_; ++i) {
+        marks_[i] = i >= from && i <= to ? 1 : 0;
+    }
+    invalidate();
+}
+
+bool ListBox::shift_held() const {
+    return window() && (window()->key_held(std::KeyLeftShift) || window()->key_held(std::KeyRightShift));
+}
+
+bool ListBox::ctrl_held() const {
+    return window() && (window()->key_held(std::KeyLeftControl) || window()->key_held(std::KeyRightControl));
+}
+
+// The cursor to `row`; in a multiple list either the range from the anchor
+// (Shift) or that row alone is marked.
+void ListBox::move_cursor(int row, bool extend) {
+    if (row >= count_) {
+        row = count_ - 1;
+    }
+    if (row < 0) {
+        row = count_ > 0 ? 0 : -1;
+    }
+    if (multiple_ && row >= 0) {
+        if (extend && anchor_ >= 0) {
+            mark_range(anchor_, row);
+        } else {
+            anchor_ = row;
+            mark_only(row);
+        }
+    }
+    const int before = selected_;
+    set_selected(row);
+    if (multiple_ && before == selected_ && on_select && row >= 0) {
+        on_select(row);   // the marks changed even if the cursor did not
+    }
+}
+
 ListBox& ListBox::set_count(int count) {
     count_ = count > 0 ? count : 0;
     if (selected_ >= count_) {
         selected_ = count_ - 1;
+    }
+    if (multiple_ && marksSize_ != count_) {
+        delete[] marks_;
+        marks_ = count_ > 0 ? new std::uint8_t[count_] : nullptr;
+        marksSize_ = count_;
+        for (int i = 0; i < marksSize_; ++i) {
+            marks_[i] = i == selected_ ? 1 : 0;
+        }
+        anchor_ = selected_;
     }
     set_top(top_);
     update_scroll_bar();
@@ -1312,7 +1421,7 @@ void ListBox::paint(Canvas& canvas) {
             break;
         }
         const Rect row = { 1, 1 + r * t.rowHeight, rowWidth, t.rowHeight };
-        const bool selected = index == selected_;
+        const bool selected = marked(index);
         if (selected) {
             // The soft accent, with the marker while the list has the focus;
             // grey without it. A sidebar's item stays in the accent.
@@ -1335,17 +1444,22 @@ void ListBox::paint(Canvas& canvas) {
 }
 
 bool ListBox::key_down(const KeyEvent& key) {
+    if (multiple_ && key.ctrl() && !key.alt() && key.key == std::KeyA) {
+        mark_all();
+        return true;
+    }
     if (key.ctrl() || key.alt()) {
         return false;
     }
     const int page = visible_rows();
+    const bool extend = key.shift();
     switch (key.key) {
-    case std::KeyUp: set_selected(selected_ - 1); return true;
-    case std::KeyDown: set_selected(selected_ + 1); return true;
-    case std::KeyPageUp: set_selected(selected_ - page); return true;
-    case std::KeyPageDown: set_selected(selected_ + page); return true;
-    case std::KeyHome: set_selected(0); return true;
-    case std::KeyEnd: set_selected(count_ - 1); return true;
+    case std::KeyUp: move_cursor(selected_ - 1, extend); return true;
+    case std::KeyDown: move_cursor(selected_ + 1, extend); return true;
+    case std::KeyPageUp: move_cursor(selected_ - page, extend); return true;
+    case std::KeyPageDown: move_cursor(selected_ + page, extend); return true;
+    case std::KeyHome: move_cursor(0, extend); return true;
+    case std::KeyEnd: move_cursor(count_ - 1, extend); return true;
     case std::KeyEnter:
     case std::KeypadEnter:
         if (on_activate && selected_ >= 0) {
@@ -1368,7 +1482,7 @@ bool ListBox::char_typed(const char* text) {
         const int index = (selected_ + step + count_) % count_;
         const char* name = row_text(index);
         if (name && lower(name[0]) == want) {
-            set_selected(index);
+            move_cursor(index, false);
             return true;
         }
     }
@@ -1383,7 +1497,21 @@ void ListBox::mouse_down(const MouseEvent& mouse) {
     if (row < 0 || row >= count_) {
         return;
     }
-    set_selected(row);
+    if (multiple_ && ctrl_held() && mouse.clicks < 2) {
+        // Ctrl+click: this row in or out, the others kept.
+        if (marks_ && row < marksSize_) {
+            marks_[row] = marks_[row] ? 0 : 1;
+        }
+        anchor_ = row;
+        const int before = selected_;
+        set_selected(row);
+        if (before == selected_ && on_select) {
+            on_select(row);
+        }
+        invalidate();
+        return;
+    }
+    move_cursor(row, multiple_ && shift_held());
     if (mouse.clicks == 2 && on_activate) {
         on_activate(row);
     }

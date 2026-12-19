@@ -494,6 +494,15 @@ public:
     // the accent without the marker.
     ListBox& set_sidebar(bool sidebar) { sidebar_ = sidebar; invalidate(); return *this; }
     void ensure_visible(int row);
+    // Several rows at once (Windows' extended selection): a click marks one
+    // row, Ctrl+click adds or takes one away, Shift+click and Shift+arrows
+    // mark the range from the last plain click, Ctrl+A every row. selected()
+    // is the row with the cursor; on_select follows every change.
+    ListBox& set_multiple(bool multiple);
+    bool multiple() const { return multiple_; }
+    bool marked(int row) const;
+    int marked_count() const;
+    ListBox& mark_all();
 
     Callback<const char*(int)> row_text;
     Callback<void(Canvas&, int, const Rect&, bool)> draw_row;
@@ -515,11 +524,23 @@ private:
     void set_top(int top);
     void update_scroll_bar();
 
+    void mark_only(int row);
+    void mark_range(int from, int to);
+    void move_cursor(int row, bool extend);
+    bool shift_held() const;
+    bool ctrl_held() const;
+
     ScrollBar scrollBar_;
     bool sidebar_ = false;
+    bool multiple_ = false;
     int count_ = 0;
     int selected_ = -1;
     int top_ = 0;
+    int anchor_ = -1;               // where a Shift range starts
+    std::uint8_t* marks_ = nullptr; // a byte per row, when multiple_
+    int marksSize_ = 0;
+public:
+    ~ListBox() override;
 };
 
 // A scrolling area: its children go in content(), which is as wide as the
