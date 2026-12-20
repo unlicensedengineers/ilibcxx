@@ -12,6 +12,9 @@ extern "C" std::uint64_t _syscall_impl(
     std::uint64_t arg5 = 0
 );
 
+// The program's environment (libinstant's, or mlibc's in the mlibc builds).
+extern "C" char** environ;
+
 namespace std {
 struct OSInfo {
     char osname[10];
@@ -1860,11 +1863,16 @@ inline std::uint64_t getppid() noexcept {
     return _syscall_impl(static_cast<std::uint64_t>(Syscall::Getppid));
 }
 
+// envp null: the caller's own environment (HOME, PATH, LANG ...). The kernel
+// gives a program started with none an empty one, and apps the Store, Files,
+// Settings or the Task Manager opened started without HOME (Vesktop could not
+// find its settings, launch scripts could not find ~/.local/lib).
 inline std::uint64_t spawn(
     const char* path,
     const char* const* argv = nullptr,
     const char* const* envp = nullptr
 ) noexcept {
+    if (!envp) envp = environ;
     return syscall_legacy_result(_syscall_impl(
         static_cast<std::uint64_t>(Syscall::Spawn),
         reinterpret_cast<std::uint64_t>(path),

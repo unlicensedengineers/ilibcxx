@@ -123,6 +123,9 @@ struct AppManifest {
 
 // The bundle `name` in /Apps, else in ~/Apps.
 bool find_app(const char* name, AppManifest& out, const char* locale = nullptr);
+// The home folder whose Apps find_app searches, in place of $HOME (the
+// compositor runs as root and sets the signed-in account's); null: $HOME.
+void set_apps_home(const char* home);
 // Whether `path` is a bundle folder (holds an app.json).
 bool is_bundle(const char* path);
 // The whole of a small file into `buffer`, NUL-terminated (at most

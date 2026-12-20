@@ -560,12 +560,19 @@ void bundle_path(char* out, std::size_t capacity, const char* dir, const char* n
     append(out, capacity, name);
 }
 
+char gAppsHome[160];
+
 const char* home_dir() {
+    if (gAppsHome[0] == '/') return gAppsHome;
     const char* home = getenv("HOME");
     return home && home[0] != '\0' ? home : "/root";
 }
 
 }  // namespace
+
+void set_apps_home(const char* home) {
+    copy(gAppsHome, sizeof(gAppsHome), home && home[0] == '/' ? home : "");
+}
 
 bool AppManifest::load(const char* bundleDir, const char* locale) {
     *this = AppManifest {};
