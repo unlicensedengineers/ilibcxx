@@ -16,9 +16,14 @@ struct Program {
     char** argv;
 };
 
+// Set once the app's main has returned, so that its thread is about to end.
+SDL_AtomicInt gReturned;
+
 int SDLCALL run_program(void* raw) {
     const Program& program = *static_cast<Program*>(raw);
-    host::windows_stop(zandex_app_main(program.argc, program.argv));
+    const int code = zandex_app_main(program.argc, program.argv);
+    SDL_SetAtomicInt(&gReturned, 1);
+    host::windows_stop(code);
     return 0;
 }
 
@@ -63,6 +68,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     const int code = host::windows_run();
+    if (SDL_GetAtomicInt(&gReturned) != 0) {
+        SDL_WaitThread(thread, nullptr);    // it uses SDL to its very end
+    }
     SDL_Quit();
     // Not return: a thread of the program may still be using its statics.
     _Exit(code);

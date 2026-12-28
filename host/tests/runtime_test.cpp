@@ -6,14 +6,18 @@
 #include <cstring.hpp>
 #include <fcntl.h>
 #include <instantos/accounts.h>
+#include <instantos/audio.h>
 #include <instantos/paths.h>
 #include <instantos/settings.h>
 #include <poll.h>
+#include <netinet/in.h>
 #include <stdlib.h>
 #include <syscall.hpp>
 #include <timezone.hpp>
 #include <ui/clipboard.hpp>
 #include <ui/ui.hpp>
+#include <zandex/process.h>
+#include <zandex/pty.h>
 
 namespace {
 
@@ -31,6 +35,13 @@ void check(bool ok, const char* what) {
 }
 
 bool same(const char* a, const char* b) { return std::strcmp(a, b) == 0; }
+bool contains(const char* text, const char* part) {
+    const std::size_t n = std::strlen(part);
+    for (; *text; ++text) {
+        if (std::strncmp(text, part, n) == 0) return true;
+    }
+    return false;
+}
 #define CHECK(condition) check((condition), #condition)
 
 void test_files() {
@@ -146,6 +157,268 @@ void test_waiting() {
     std::close(queue);
     CHECK(std::poll(&poll, 1, 0) == 1 && poll.revents == POLLNVAL);
     CHECK(_syscall_impl(static_cast<std::uint64_t>(std::Syscall::Fork)) == static_cast<std::uint64_t>(-38));
+}
+
+// ---- other programs: this one again, as a child (main) --------------------------------
+
+constexpr const char* kSelf = "/bin/runtime-test";     // a program beside this one
+constexpr std::uint64_t kFail = static_cast<std::uint64_t>(-1);
+const char* const kArguments[] = { kSelf, "echo", "", "two words", "a\"quote\\", "end\\ \\", "caf\xC3\xA9", "/c", nullptr };
+
+void say(const char* text) { std::write(std::STDOUT_HANDLE, text, std::strlen(text)); }
+
+int run_child(int argc, char** argv) {
+    if (same(argv[1], "echo")) {        // the arguments, the environment, what comes in
+        for (int i = 2; i < argc; ++i) {
+            say(argv[i]);
+            say("|");
+        }
+        const char* set = getenv("ZANDEX_TEST");
+        say(set ? set : "(none)");
+        say(getenv("SDL_VIDEO_DRIVER") ? "|kept|" : "|lost|");
+        char text[64];
+        std::uint64_t n = 0;
+        while ((n = std::read(std::STDIN_HANDLE, text, sizeof(text))) != 0 && n != kFail) {
+            std::write(std::STDOUT_HANDLE, text, n);
+        }
+        return 7;
+    }
+    if (same(argv[1], "terminal")) {
+        say("ready>");
+        char text[64];
+        const std::uint64_t n = std::read(std::STDIN_HANDLE, text, sizeof(text));
+        say(n != kFail && n >= 3 && std::memcmp(text, "yes", 3) == 0 ? "[heard]" : "[nothing]");
+        return 3;
+    }
+    if (same(argv[1], "flood")) {       // more than any buffer on the way holds
+        static char block[1000];
+        for (char& c : block) c = 'x';
+        for (int i = 0; i < 300; ++i) std::write(std::STDOUT_HANDLE, block, sizeof(block));
+        return 0;
+    }
+    std::sleep(30000);
+    return 0;
+}
+
+// Reads `from` until its end, `size` at most, giving up after ten seconds.
+std::uint64_t read_all(std::Handle from, char* out, std::uint64_t size, const char* until = nullptr) {
+    std::uint64_t length = 0;
+    const std::uint64_t start = std::gettime();
+    out[0] = '\0';
+    while (length + 1 < size && std::gettime() - start < 10000 && !(until && contains(out, until))) {
+        std::PollFD poll = { static_cast<std::int64_t>(from), POLLIN, 0 };
+        if (std::poll(&poll, 1, 1000) == 0) continue;
+        const std::uint64_t n = std::read(from, out + length, size - 1 - length);
+        if (n == 0 || n == kFail) break;
+        length += n;
+        out[length] = '\0';
+    }
+    return length;
+}
+
+void test_programs() {
+    static char text[400000];
+    std::Handle in[2];
+    std::Handle out[2];
+    CHECK(std::pipe(in) == 0 && std::pipe(out) == 0);
+    std::PollFD poll = { static_cast<std::int64_t>(out[0]), POLLIN, 0 };
+    CHECK(std::poll(&poll, 1, 0) == 0);
+    const char* const environment[] = { "ZANDEX_TEST=set here", nullptr };
+    std::int64_t child = zdex_spawn_stdio(kSelf, kArguments, environment, in[0], out[1], ZDEX_HANDLE_INVALID, nullptr);
+    CHECK(child > 0 && zdex_handle_type(static_cast<zdex_handle_t>(child)) == ZDEX_TYPE_PROCESS);
+    CHECK(std::write(out[1], "x", 1) == kFail);     // the ends given have moved to the child
+    CHECK(std::write(in[1], "sent\n", 5) == 5);
+    std::close(in[1]);
+    read_all(out[0], text, sizeof(text));
+    CHECK(same(text, "|two words|a\"quote\\|end\\ \\|caf\xC3\xA9|/c|set here|kept|sent\n"));
+    CHECK(zdex_process_wait_status(static_cast<zdex_handle_t>(child)) == 7 << 8);
+    zdex_handle_close(static_cast<zdex_handle_t>(child));
+    std::close(out[0]);
+
+    // Waited for by its id, as Weather does.
+    const char* const flood[] = { kSelf, "flood", nullptr };
+    CHECK(std::pipe(out) == 0);
+    child = zdex_spawn_stdio(kSelf, flood, nullptr, ZDEX_HANDLE_INVALID, out[1], ZDEX_HANDLE_INVALID, nullptr);
+    std::sleep(200);
+    CHECK(read_all(out[0], text, sizeof(text)) == 300000);
+    CHECK(zdex_process_wait_status(static_cast<zdex_handle_t>(child)) == 0);
+    zdex_handle_close(static_cast<zdex_handle_t>(child));
+    std::close(out[0]);
+
+    const char* const sleeper[] = { kSelf, "sleep", nullptr };
+    int status = 0;
+    const std::uint64_t pid = std::spawn(kSelf, sleeper);
+    CHECK(pid != kFail && pid != std::getpid());
+    CHECK(std::wait(pid, &status, 1) == 0);
+    CHECK(zdex_process_alive(static_cast<std::uint32_t>(pid)) == 1);
+    CHECK(zdex_process_end(static_cast<std::uint32_t>(pid)) == 0);
+    CHECK(std::wait(pid, &status) == pid && (status & 0x7F) == 9);
+    CHECK(std::wait(pid, &status) == kFail);
+    CHECK(zdex_process_alive(static_cast<std::uint32_t>(pid)) == 0);
+
+    CHECK(std::spawn("/bin/no-such-program-here") == kFail);
+    CHECK(std::spawn("/System/Themes/Aster.json") == kFail);
+
+    // A pipe closed while it is being read lets go of its writer.
+    CHECK(std::pipe(out) == 0);
+    child = zdex_spawn_stdio(kSelf, flood, nullptr, ZDEX_HANDLE_INVALID, out[1], ZDEX_HANDLE_INVALID, nullptr);
+    poll = { static_cast<std::int64_t>(out[0]), POLLIN, 0 };
+    CHECK(std::poll(&poll, 1, 10000) == 1);
+    std::close(out[0]);
+    CHECK(zdex_object_wait_one(static_cast<zdex_handle_t>(child), ZDEX_SIGNAL_TERMINATED,
+                               zdex_deadline_after(10000000000ull), nullptr) == 0);
+    zdex_handle_close(static_cast<zdex_handle_t>(child));
+}
+
+void test_terminal() {
+    char text[4096];
+    const char* const arguments[] = { kSelf, "terminal", nullptr };
+    zdex_handle_t master = 0;
+    zdex_handle_t slave = 0;
+    CHECK(zdex_pty_create(&master, &slave) == 0);
+    CHECK(zdex_pty_set_size(master, 30, 100) == 0);
+    std::int64_t child = zdex_spawn_stdio(kSelf, arguments, nullptr, slave, slave, slave, nullptr);
+    CHECK(child > 0 && zdex_pty_set_foreground(master, static_cast<zdex_handle_t>(child)) == 0);
+    read_all(master, text, sizeof(text), "ready>");
+    CHECK(contains(text, "ready>"));
+    CHECK(std::write(master, "yes\r", 4) == 4);
+    read_all(master, text, sizeof(text));       // to its end, which comes with the child's
+    CHECK(contains(text, "[heard]"));
+    CHECK(zdex_process_wait_status(static_cast<zdex_handle_t>(child)) == 3 << 8);
+    zdex_handle_close(static_cast<zdex_handle_t>(child));
+    std::close(master);
+
+    // Closing the terminal ends what runs in it.
+    const char* const sleeper[] = { kSelf, "sleep", nullptr };
+    CHECK(zdex_pty_create(&master, &slave) == 0);
+    child = zdex_spawn_stdio(kSelf, sleeper, nullptr, slave, slave, slave, nullptr);
+    std::sleep(300);
+    std::close(master);
+    CHECK(zdex_object_wait_one(static_cast<zdex_handle_t>(child), ZDEX_SIGNAL_TERMINATED,
+                               zdex_deadline_after(15000000000ull), nullptr) == 0);
+    zdex_handle_close(static_cast<zdex_handle_t>(child));
+}
+
+// ---- sockets ---------------------------------------------------------------------------
+
+template <typename... Args>
+std::int64_t call(std::Syscall number, Args... args) {
+    return static_cast<std::int64_t>(_syscall_impl(static_cast<std::uint64_t>(number), (std::uint64_t)(args)...));
+}
+
+std::uint16_t swapped(std::uint16_t port) { return static_cast<std::uint16_t>(port << 8 | port >> 8); }
+
+void test_sockets() {
+    using std::Syscall;
+    constexpr std::uint32_t kLoopback = 0x0100007F;     // 127.0.0.1 as it lies in memory
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = kLoopback;
+    std::uint32_t length = sizeof(address);
+    CHECK(call(Syscall::Socket, AF_INET6, SOCK_STREAM, 0) == -97);
+    const std::int64_t listener = call(Syscall::Socket, AF_INET, SOCK_STREAM, 0);
+    CHECK(listener > 0 && call(Syscall::Bind, listener, &address, sizeof(address)) == 0);
+    CHECK(call(Syscall::Listen, listener, 4) == 0);
+    CHECK(call(Syscall::GetSockName, listener, &address, &length) == 0 && length == 16 && address.sin_port != 0 &&
+          address.sin_family == AF_INET && address.sin_addr.s_addr == kLoopback);
+    std::PollFD poll = { listener, POLLIN, 0 };
+    CHECK(std::poll(&poll, 1, 20) == 0);
+
+    static sockaddr_in to;
+    static char got[4];
+    to = address;
+    const std::ThreadHandle other = std::thread_create([](void*) {
+        std::sleep(50);     // the wait below is under way
+        const std::int64_t client = call(Syscall::Socket, AF_INET, SOCK_STREAM, 0);
+        call(Syscall::Connect, client, &to, sizeof(to));
+        call(Syscall::Send, client, "ping", 4, 0);
+        call(Syscall::Recv, client, got, 4, 0);
+        std::close(static_cast<std::Handle>(client));
+    });
+    CHECK(std::poll(&poll, 1, 5000) == 1 && poll.revents == POLLIN);
+    sockaddr_in from = {};
+    length = sizeof(from);
+    const std::int64_t server = call(Syscall::Accept, listener, &from, &length);
+    CHECK(server > 0 && from.sin_addr.s_addr == kLoopback && from.sin_port != 0);
+    char text[16] = {};
+    CHECK(call(Syscall::Recv, server, text, 4, MSG_PEEK) == 4 && call(Syscall::Recv, server, text, sizeof(text), 0) == 4 &&
+          same(text, "ping"));
+    CHECK(call(Syscall::Recv, server, text, 4, MSG_DONTWAIT) == -11);
+    const int on = 1;
+    int value = 0;
+    length = sizeof(value);
+    CHECK(call(Syscall::SetSockOpt, server, 6, 1, &on, sizeof(on)) == 0 &&
+          call(Syscall::GetSockOpt, server, 6, 1, &value, &length) == 0 && value != 0);
+    CHECK(std::write(static_cast<std::Handle>(server), "pong", 4) == 4);
+    poll = { server, POLLIN, 0 };
+    CHECK(std::poll(&poll, 1, 5000) == 1);          // the other end closes
+    CHECK(std::read(static_cast<std::Handle>(server), text, sizeof(text)) == 0);
+    CHECK(std::thread_join(other) == 0 && std::memcmp(got, "pong", 4) == 0);
+    std::close(static_cast<std::Handle>(server));
+
+    // A connection made without waiting.
+    std::int64_t client = call(Syscall::Socket, AF_INET, SOCK_STREAM | 04000, 0);
+    CHECK((call(Syscall::Fcntl, client, 3) & 04000) != 0);
+    const std::int64_t status = call(Syscall::Connect, client, &to, sizeof(to));
+    poll = { client, POLLOUT, 0 };
+    length = sizeof(value);
+    CHECK((status == 0 || status == -115) && std::poll(&poll, 1, 5000) == 1 && (poll.revents & POLLOUT) != 0);
+    CHECK(call(Syscall::GetSockOpt, client, SOL_SOCKET, SO_ERROR, &value, &length) == 0 && value == 0);
+    CHECK(call(Syscall::Recv, client, text, 4, 0) == -11);
+    std::close(static_cast<std::Handle>(client));
+    std::close(static_cast<std::Handle>(listener));
+    client = call(Syscall::Socket, AF_INET, SOCK_STREAM, 0);
+    CHECK(call(Syscall::Connect, client, &to, sizeof(to)) == -111);     // nobody listens now
+    std::close(static_cast<std::Handle>(client));
+
+    // Datagrams: whole ones, with their sender.
+    const std::int64_t a = call(Syscall::Socket, AF_INET, SOCK_DGRAM, 0);
+    const std::int64_t b = call(Syscall::Socket, AF_INET, SOCK_DGRAM, 0);
+    address.sin_port = 0;
+    CHECK(call(Syscall::Bind, a, &address, sizeof(address)) == 0 && call(Syscall::Bind, b, &address, sizeof(address)) == 0);
+    length = sizeof(address);
+    call(Syscall::GetSockName, a, &address, &length);
+    CHECK(call(Syscall::SendTo, b, "datagram", 8, 0, &address) == 8);
+    CHECK(call(Syscall::RecvFrom, a, text, 4, 0, &from) == 4 && std::memcmp(text, "data", 4) == 0);
+    length = sizeof(address);
+    call(Syscall::GetSockName, b, &address, &length);
+    CHECK(from.sin_port == address.sin_port && swapped(from.sin_port) > 1023);
+    CHECK(call(Syscall::Recv, a, text, 4, MSG_DONTWAIT) == -11);        // the rest of it is gone
+    const std::int64_t wait[2] = { 0, 50000 };
+    CHECK(call(Syscall::SetSockOpt, a, SOL_SOCKET, 20, wait, sizeof(wait)) == 0 && call(Syscall::Recv, a, text, 4, 0) == -11);
+    std::close(static_cast<std::Handle>(a));
+    std::close(static_cast<std::Handle>(b));
+    poll = { a, POLLIN, 0 };
+    CHECK(std::poll(&poll, 1, 0) == 1 && poll.revents == POLLNVAL);
+}
+
+// ---- sound (SDL_AUDIO_DRIVER=dummy: a device that plays into nothing) -------------------
+
+void test_sound() {
+    static std::int16_t samples[44100 / 2 * 2];
+    ia_stream stream;
+    ia_stream second;
+    CHECK(ia_open(&stream, 44100, 3, IA_FORMAT_S16, 0) == IA_ERR_INVALID);
+    CHECK(ia_open(&stream, 44100, 2, IA_FORMAT_S16, 0) == IA_OK && stream.capacity == 8820 && stream.frame_bytes == 4);
+    CHECK(ia_open(&second, 8000, 1, IA_FORMAT_F32, 1000) == IA_OK && second.id != stream.id);
+    ia_reply state;
+    CHECK(ia_master(IA_KEEP, IA_KEEP, &state) == IA_OK && state.streams == 2 && state.has_device == 1);
+    ia_close(&second);
+    CHECK(ia_set_volume(&stream, 0.5f, 0) == IA_OK);
+    ia_pause(&stream, 1);
+    CHECK(ia_write(&stream, samples, 22050, 0) == 8820 && ia_writable(&stream) == 0);
+    std::sleep(80);
+    CHECK(ia_position(&stream) == 0);       // paused
+    ia_pause(&stream, 0);
+    const std::uint64_t start = std::gettime();
+    CHECK(ia_write(&stream, samples, 22050, 1) == 22050);       // half a second more, at the device's pace
+    CHECK(ia_drain(&stream, 5000) == IA_OK && ia_position(&stream) == 30870);
+    const std::uint64_t took = std::gettime() - start;
+    CHECK(took > 450 && took < 2500);
+    ia_close(&stream);
+    CHECK(ia_master(IA_KEEP, IA_KEEP, &state) == IA_OK && state.streams == 0);
+    ia_device_info device;
+    CHECK(ia_device(0, &device) == IA_OK && device.present == 1 && ia_device(1, &device) == IA_ERR_NO_DEVICE);
 }
 
 // The drawing half: a rounded shape, text and icons leave their marks.
@@ -292,7 +565,14 @@ class TestWindow : public ui::Window {
 
 }  // namespace
 
-int main(int, char**) {
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        return run_child(argc, argv);
+    }
+    test_programs();
+    test_terminal();
+    test_sockets();
+    test_sound();
     test_files();
     test_settings();
     test_waiting();

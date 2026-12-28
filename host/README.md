@@ -20,7 +20,7 @@ Ninja. SDL 3.4.22 is downloaded and linked in (`-DZANDEX_SYSTEM_SDL=ON` uses an
 installed one). On Linux SDL wants the X11 and Wayland development packages:
 `libx11-dev libxext-dev libxcursor-dev libxi-dev libxfixes-dev libxrandr-dev
 libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols
-libegl-dev`. On Windows, run it from a Visual Studio x64 command prompt.
+libegl-dev`, and for sound `libasound2-dev libpulse-dev`. On Windows, run it from a Visual Studio x64 command prompt.
 
 The desktop's apps, from the iUserApps repository:
 
@@ -32,6 +32,8 @@ An app of your own:
 
     add_subdirectory(path/to/ilibcxx/host zandex)
     zandex_add_host_app(my-app src/main.cpp)
+    # and for other apps to find it as /Apps/MyApp (its folder, app.json, icon):
+    zandex_add_host_app(my-app src/main.cpp BUNDLE MyApp ${CMAKE_CURRENT_SOURCE_DIR}/app.json star)
 
 The fonts and icons come from the Zandex repository's `assets`, found by itself
 when this is its submodule, else given as `-DZANDEX_ASSETS_DIR`. They are copied
@@ -48,10 +50,19 @@ to `System/` beside the programs, which has to travel with them.
 - **The theme** follows the system's light or dark, unless there is a
   `~/.config/theme.json`.
 - **The clipboard** is the system's, for text.
+- **Sound** (`ia_*`) plays on the system's output, mixed by the system.
+- **Programs** (`std::spawn`, `zdex_spawn*`, pipes, waiting, ending children) are
+  real processes. `/Apps/X/y.app` is the program `y` beside this one, `/bin/NAME`
+  one beside it or else the system's own by that name (Windows has `curl`).
+- **Terminals** (`zdex_pty_*`) are the system's: a pty, or a pseudoconsole on
+  Windows. There `/bin/bash` is PowerShell, or what `ZANDEX_SHELL` names.
+- **Sockets** are IPv4, TCP and UDP. No name lookup: libinstant's `getaddrinfo`
+  has none on Zandex either; Weather uses `curl`.
 - Files, threads, futexes, timers, `poll` and event queues work as on Zandex.
 
-Not there: sound, starting other programs (`fork`, `exec`, `spawn`), sockets,
-clipboard history, and what manages the system itself. Such a call fails with
+Not there: `fork` and `exec`, AF_UNIX and IPv6 sockets, recording what plays
+(`ia_open_monitor`), desktop notifications, clipboard history, and what
+manages the system itself. Such a call fails with
 `-ENOSYS` and is named once on stderr.
 
 `ZANDEX_SCALE` (0.5 to 8) overrides the scale, `ZANDEX_DATA` the settings
@@ -60,7 +71,8 @@ folder, `ZANDEX_ROOT` the folder that has `System/`.
 ## The sources
 
 `kernel.cpp` is the system calls, `windows.cpp` the compositor's part,
-`settings.cpp` settings-manager's, `paths.cpp` and `files_*.cpp` the file
+`settings.cpp` settings-manager's, `audio.cpp` audio-manager's, `processes*.cpp` programs,
+pipes and terminals, `sockets.cpp` sockets, `paths.cpp` and `files_*.cpp` the file
 system. They are compiled with the host's headers; `support.cpp`, the library
 and the app with libinstant's. **Keep the two apart**: libinstant's `std::` has
 the names of the host's C++ library and other contents, so the first group uses

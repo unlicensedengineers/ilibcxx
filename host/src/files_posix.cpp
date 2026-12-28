@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <pwd.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -201,6 +202,7 @@ void user_name(char* out, std::size_t size) {
 }
 
 void prepare_environment() {
+    ::signal(SIGPIPE, SIG_IGN);     // a write to a closed pipe or socket fails instead
     const char* home = ::getenv("HOME");
     if (!home || home[0] != '/') {
         const struct passwd* user = ::getpwuid(::getuid());

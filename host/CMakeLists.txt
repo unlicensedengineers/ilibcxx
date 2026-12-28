@@ -29,7 +29,8 @@ else()
     set(SDL_SHARED OFF CACHE BOOL "" FORCE)
     set(SDL_STATIC ON CACHE BOOL "" FORCE)
     set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-    foreach(part AUDIO CAMERA GPU HAPTIC HIDAPI JOYSTICK SENSOR POWER)
+    set(SDL_AUDIO ON CACHE BOOL "" FORCE)
+    foreach(part CAMERA GPU HAPTIC HIDAPI JOYSTICK SENSOR POWER)
         set(SDL_${part} OFF CACHE BOOL "" FORCE)
     endforeach()
     FetchContent_Declare(SDL3
@@ -42,12 +43,17 @@ endif()
 # ---- the runtime -------------------------------------------------------------------
 
 add_library(zandex_runtime STATIC
+    src/audio.cpp
     src/files_posix.cpp
     src/files_windows.cpp
     src/kernel.cpp
     src/main.cpp
     src/paths.cpp
+    src/processes.cpp
+    src/processes_posix.cpp
+    src/processes_windows.cpp
     src/settings.cpp
+    src/sockets.cpp
     src/windows.cpp)
 target_compile_features(zandex_runtime PRIVATE cxx_std_20)
 target_compile_definitions(zandex_runtime PRIVATE ZANDEX_HOST=1)
@@ -58,6 +64,9 @@ target_compile_options(zandex_runtime PRIVATE -Wall -Wextra -fno-exceptions -fno
 # libinstant's <syscall.hpp> and <instantos/...>, after the host's own headers.
 target_compile_options(zandex_runtime PRIVATE "SHELL:-idirafter \"${ZANDEX_LIBRARY_DIR}/include\"")
 target_link_libraries(zandex_runtime PUBLIC SDL3::SDL3)
+if(WIN32)
+    target_link_libraries(zandex_runtime PRIVATE ws2_32)
+endif()
 
 # ---- the UI library, and what every app is compiled with ---------------------------
 
@@ -109,10 +118,20 @@ foreach(folder fonts icons images backgrounds)
 endforeach()
 add_custom_target(zandex_system ALL ${asset_copies} COMMENT "Copying fonts, icons and images to System/" VERBATIM)
 
-# zandex_add_host_app(NAME SOURCES...): an app of Zandex's as a program of this
-# system, in ZANDEX_HOST_BIN.
+# zandex_add_host_app(NAME SOURCES... [BUNDLE FOLDER MANIFEST ICON]): an app of
+# Zandex's as a program of this system, in ZANDEX_HOST_BIN. With BUNDLE other
+# apps find it, as /Apps/FOLDER: its app.json, whose "launch" has to be
+# NAME.app, and its icon, one of the assets' by name.
 function(zandex_add_host_app name)
-    add_executable(${name} ${ARGN})
+    cmake_parse_arguments(PARSE_ARGV 1 app "" "" "BUNDLE")
+    if(app_BUNDLE)
+        list(GET app_BUNDLE 0 folder)
+        list(GET app_BUNDLE 1 manifest)
+        list(GET app_BUNDLE 2 icon)
+        configure_file(${manifest} ${ZANDEX_HOST_BIN}/Apps/${folder}/app.json COPYONLY)
+        configure_file(${ZANDEX_ASSETS_DIR}/icons/${icon}.svg ${ZANDEX_HOST_BIN}/Apps/${folder}/${name}.svg COPYONLY)
+    endif()
+    add_executable(${name} ${app_UNPARSED_ARGUMENTS})
     target_link_libraries(${name} PRIVATE zandex_ui)
     target_compile_options(${name} PRIVATE
         "SHELL:-include \"${CMAKE_CURRENT_FUNCTION_LIST_DIR}/src/app_main.hpp\"")
@@ -130,7 +149,7 @@ if(ZANDEX_HOST_TESTS)
     set_target_properties(runtime-test PROPERTIES WIN32_EXECUTABLE FALSE)
     add_test(NAME runtime COMMAND runtime-test)
     set_tests_properties(runtime PROPERTIES TIMEOUT 60
-        ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_RENDER_DRIVER=software;ZANDEX_SCALE=1;ZANDEX_DATA=${CMAKE_CURRENT_BINARY_DIR}/test-data")
+        ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software;ZANDEX_SCALE=1;ZANDEX_DATA=${CMAKE_CURRENT_BINARY_DIR}/test-data")
     file(REMOVE_RECURSE ${CMAKE_CURRENT_BINARY_DIR}/test-data)
     file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/test-data)
 endif()

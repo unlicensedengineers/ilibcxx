@@ -259,6 +259,12 @@ void user_name(char* out, std::size_t size) {
 }
 
 void prepare_environment() {
+    // Nothing is translated, on the standard streams either.
+    for (int fd = 0; fd < 3; ++fd) {
+        if (_get_osfhandle(fd) >= 0) {
+            _setmode(fd, _O_BINARY);
+        }
+    }
     wchar_t wide[kMaxPath];
     DWORD length = GetEnvironmentVariableW(L"USERPROFILE", wide, static_cast<DWORD>(kMaxPath));
     if (length == 0 || length >= kMaxPath || !narrow(wide, gProfile, sizeof(gProfile))) {

@@ -17,8 +17,11 @@ namespace host {
 enum Error : int {
     kPerm = 1,
     kNoEntry = 2,
+    kNoProcess = 3,
+    kInterrupted = 4,
     kIo = 5,
     kBadHandle = 9,
+    kNoChild = 10,
     kAgain = 11,
     kNoMemory = 12,
     kAccess = 13,
@@ -30,10 +33,30 @@ enum Error : int {
     kTooManyFiles = 24,
     kNoSpace = 28,
     kReadOnly = 30,
+    kBrokenPipe = 32,
     kNameTooLong = 36,
     kNoSyscall = 38,
     kNotEmpty = 39,
+    kNotSocket = 88,
+    kNeedsAddress = 89,
+    kMessageSize = 90,
+    kWrongProtocol = 91,
+    kNoOption = 92,
+    kNoProtocol = 93,
+    kNotSupported = 95,
+    kNoFamily = 97,
+    kAddressInUse = 98,
+    kNoAddress = 99,
+    kNetUnreachable = 101,
+    kAborted = 103,
+    kReset = 104,
+    kConnected = 106,
+    kNotConnected = 107,
     kTimedOut = 110,
+    kRefused = 111,
+    kHostUnreachable = 113,
+    kAlready = 114,
+    kInProgress = 115,
 };
 
 constexpr std::uint64_t error(int code) {
@@ -131,6 +154,135 @@ void frames_ready();
 std::uint64_t window_control(Window* window, std::WindowControlAction action, std::uint64_t xy, int width, int height);
 std::uint64_t clipboard(std::uint64_t op, std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d);
 bool system_prefers_dark();
+
+// ---- processes.cpp, processes_posix.cpp, processes_windows.cpp ------------------
+
+// A file descriptor, or a Windows HANDLE.
+using Native = std::intptr_t;
+constexpr Native kNoNative = -1;
+
+// One end of a pipe, or a terminal: its master (read and written here), or
+// its slave, which is given to a program as its stdin, stdout and stderr.
+struct Pipe {
+    int references;
+    Native in;              // read from here, or kNoNative
+    Native out;             // written to there, or kNoNative
+    void* console;          // a master's, on Windows: its HPCON
+    Pipe* terminal;         // a slave's master
+    // What was read and nobody has taken yet.
+    char* buffer;
+    int first;
+    int count;
+    bool started;           // a thread reads
+    bool ended;             // and has come to the end
+    bool closed;            // the program has closed it
+    Native wake[2];         // ends the thread's read (POSIX)
+};
+
+Pipe* pipe_new(Native in, Native out);
+void pipe_retain(Pipe* pipe);
+void pipe_release(Pipe* pipe);
+void pipe_close(Pipe* pipe);            // the program's handle to it
+bool pipe_start(Pipe* pipe);            // with the lock held: from now on it is read
+std::int64_t pipe_read(Pipe* pipe, void* buffer, std::uint64_t count);
+
+struct Process {
+    int references;
+    std::uint32_t pid;
+    Native native;          // Windows: its HANDLE
+    bool child;             // Wait has yet to be told of it
+    bool ended;
+    bool killed;
+    int exitCode;
+    int signal;
+    Pipe* terminal;         // on Windows, the master of the terminal it runs in
+};
+
+// A program's stdin, stdout or stderr: a pipe or slave, a file, or (neither)
+// this program's own.
+struct Stdio {
+    Pipe* pipe;
+    int fd;                 // or -1
+};
+
+struct Launch {
+    const char* path;
+    const char* const* argv;
+    const char* const* envp;
+    const char* cwd;
+    Stdio stdio[3];
+};
+
+int process_start(const Launch& launch, Process** out);
+void process_release(Process* process);
+bool find_program(const char* path, char* out, std::size_t size, bool* ours);
+const char* native_argument(const char* argument, char* room, std::size_t size);
+
+extern const char* const kProgramSuffix;
+bool native_can_run(const char* path);
+bool native_search(const char* name, char* out, std::size_t size);  // in PATH
+int native_start(const Launch& launch, const char* program, bool ours, Process* process);
+void native_wait(Process* process);
+void native_kill(Process* process);     // with the lock held, not ended yet
+void native_forget(Process* process);
+int native_pipe(Native* in, Native* out);
+int native_terminal(Pipe** master, Pipe** slave);
+int native_terminal_size(Pipe* master, int rows, int columns);
+void native_hang_up(Pipe* master);
+std::int64_t native_read(Pipe* pipe, void* buffer, std::size_t count);
+std::int64_t native_write(Pipe* pipe, const void* buffer, std::uint64_t count);
+bool native_wakeable(Pipe* pipe);
+void native_stop_reading(Pipe* pipe);
+void native_free(Pipe* pipe);
+// A file's descriptor as a Native (not a new one).
+Native native_of(int fd);
+
+// ---- sockets.cpp ------------------------------------------------------------------
+
+struct Socket;
+
+// Poll's bits, Linux's.
+constexpr int kPollIn = 0x0001;
+constexpr int kPollOut = 0x0004;
+constexpr int kPollError = 0x0008;
+constexpr int kPollHangUp = 0x0010;
+constexpr int kPollInvalid = 0x0020;
+
+std::int64_t socket_create(std::uint64_t domain, std::uint64_t type, std::uint64_t protocol, Socket** out);
+void socket_retain(Socket* socket);     // with the lock held
+void socket_release(Socket* socket);
+void socket_close(Socket* socket);      // the program's handle to it
+// The calls on a socket: a to d are what follows the handle.
+std::int64_t socket_call(std::Syscall call, Socket* socket, std::uint64_t a, std::uint64_t b, std::uint64_t c,
+                         std::uint64_t d);
+std::int64_t socket_accept(Socket* socket, void* address, std::uint32_t* length, Socket** out);
+int socket_ready(Socket* socket, int events);   // without waiting
+// With the lock held: `changed` is signalled once `socket` has one of
+// `events`, until the watch is taken back.
+struct SocketWatch {
+    SocketWatch* next;
+    Socket* socket;
+    std::uint64_t serial;
+    int events;
+    bool fired;
+};
+void socket_watch(SocketWatch* watch, Socket* socket, int events);
+void socket_unwatch(SocketWatch* watch);
+
+// ---- audio.cpp ----------------------------------------------------------------------
+
+std::uint64_t audio_request(const std::IPCMessage* message, void* response, std::uint64_t capacity,
+                            std::uint64_t* size);
+std::uint64_t audio_device(std::uint64_t command, std::uint64_t index, void* info);
+
+// Memory shared with a service, by handle.
+struct Region {
+    int references;
+    void* memory;
+};
+std::uint64_t region_handle(Region* region);    // a new handle to it
+void region_release(Region* region);            // with the lock held
+void futex_changed();                           // wakes who sleeps on a futex
 
 // Ends the program with `code` (from any thread; the caller does not go on).
 [[noreturn]] void quit(int code);
