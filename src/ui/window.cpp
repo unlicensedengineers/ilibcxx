@@ -770,6 +770,21 @@ void Window::move_focus(bool backwards) {
 }
 
 // A control going away: nothing may point at it any more.
+bool Window::holds(const Control* control) const {
+    // Every control below the root, parents before children.
+    const Control* at = root_;
+    while (at && control) {
+        if (at == control) return true;
+        const Control* next = at->firstChild_;
+        while (!next && at) {
+            next = at->next_;
+            if (!next) at = at->parent_;
+        }
+        at = next;
+    }
+    return false;
+}
+
 void Window::forget(Control* control) {
     if (focus_ == control) {
         focus_ = nullptr;

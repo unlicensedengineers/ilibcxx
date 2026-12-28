@@ -58,6 +58,10 @@ public:
     explicit MessageSheet(Window* window);
     void show(const char* title, const char* message, const char* first, const char* second = nullptr,
               const char* third = nullptr);
+    // Another text in the open sheet (a countdown), the focus left alone.
+    void set_message(const char* message) { message_.set_text(message); }
+    // Closes it as if that button had been pressed (time ran out).
+    void choose(int index);
 
     // The button pressed: 0, 1 or 2.
     Callback<void(int)> on_choice;
@@ -66,8 +70,6 @@ protected:
     void place() override;
 
 private:
-    void choose(int index);
-
     Label title_;
     Label message_;
     Button first_;

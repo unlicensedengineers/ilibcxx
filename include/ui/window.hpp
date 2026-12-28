@@ -115,6 +115,8 @@ public:
     void set_default_button(Button* button) { defaultButton_ = button; }
     void set_cancel_button(Button* button) { cancelButton_ = button; }
     Button* default_button() const { return defaultButton_; }
+    // Whether that control is (still) one of this window's.
+    bool holds(const Control* control) const;
     Button* cancel_button() const { return cancelButton_; }
     // A modal part of the window (a dialog sheet, ui/dialogs.hpp): while set,
     // Tab moves only among its controls and keys it leaves skip on_key_down

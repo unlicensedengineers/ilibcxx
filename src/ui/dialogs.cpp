@@ -77,9 +77,10 @@ void Sheet::close_sheet() {
     Window* w = window();
     set_visible(false);
     w->set_modal(nullptr);
-    w->set_default_button(previousDefault_);
-    w->set_cancel_button(previousCancel_);
-    w->focus(previousFocus_);
+    // The page under the sheet may have been built again meanwhile (a resize).
+    w->set_default_button(w->holds(previousDefault_) ? previousDefault_ : nullptr);
+    w->set_cancel_button(w->holds(previousCancel_) ? previousCancel_ : nullptr);
+    w->focus(w->holds(previousFocus_) ? previousFocus_ : nullptr);
 }
 
 void Sheet::resized() {

@@ -1273,6 +1273,10 @@ enum class DisplayCommand : std::uint64_t {
     Release = 3,    // the firmware's framebuffer goes back on screen
     ExportBuffer = 4,   // arg: buffer index; the buffer as an uncached dma-buf (a File handle) to render into on the
                         // GPU (step 8b); -ENODEV with the emulation
+    Modes = 5,      // arg: DisplayModesInfo*; the screen's size now and the largest one (anyone may ask)
+    SetMode = 6,    // arg: width | height << 32; any size from kDisplayMinWidth x kDisplayMinHeight to the largest,
+                    // scaled up to the monitor's mode. Before FbMap and Acquire (-EBUSY after Acquire); -ENODEV
+                    // where the size cannot change
 };
 
 constexpr std::uint64_t kDisplayMaxBuffers = 2;
@@ -1290,6 +1294,15 @@ struct DisplayBuffersInfo {
 // Without the Intel display (QEMU) the kernel emulates the buffers: a flip
 // copies the buffer to the framebuffer. Only for testing the compositor.
 constexpr std::uint32_t kDisplayEmulated = 1;
+
+struct DisplayModesInfo {
+    std::uint32_t width;       // now
+    std::uint32_t height;
+    std::uint32_t maxWidth;    // the largest; 0 when the size cannot change
+    std::uint32_t maxHeight;
+};
+constexpr std::uint32_t kDisplayMinWidth = 1024;
+constexpr std::uint32_t kDisplayMinHeight = 576;
 
 enum MemoryProtection : std::uint64_t {
     MemoryProtRead = 1ULL << 0,
