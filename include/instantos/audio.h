@@ -129,7 +129,15 @@ enum {
     IA_SYS_AUDIO = 182,
 };
 
+#ifdef ZANDEX_HOST
+/* Another system (host/README.md): the host runtime answers the calls. */
+uint64_t _syscall_impl(uint64_t number, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5);
+#endif
+
 static inline uint64_t ia__syscall(uint64_t nr, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+#ifdef ZANDEX_HOST
+    return _syscall_impl(nr, a, b, c, d, e);
+#else
     uint64_t r;
     register uint64_t rbx __asm__("rbx") = a;
     register uint64_t r10 __asm__("r10") = b;
@@ -141,6 +149,7 @@ static inline uint64_t ia__syscall(uint64_t nr, uint64_t a, uint64_t b, uint64_t
                      : "a"(nr), "r"(rbx), "r"(r10), "r"(rdx), "r"(r8), "r"(r9)
                      : "rcx", "r11", "memory");
     return r;
+#endif
 }
 
 #define IA__FAILED(v) ((v) == (uint64_t)-1)
