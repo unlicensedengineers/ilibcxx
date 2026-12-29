@@ -54,7 +54,15 @@ enum {
     IC__SEQUENCE = 5,
 };
 
+#ifdef ZANDEX_HOST
+/* Another system (host/README.md): the host runtime answers the calls. */
+uint64_t _syscall_impl(uint64_t number, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5);
+#endif
+
 static inline int64_t ic__syscall(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+#ifdef ZANDEX_HOST
+    return (int64_t)_syscall_impl((uint64_t)IC__SYS_CLIPBOARD, op, a, b, c, d);
+#else
     uint64_t r;
     register uint64_t rbx __asm__("rbx") = op;
     register uint64_t r10 __asm__("r10") = a;
@@ -66,6 +74,7 @@ static inline int64_t ic__syscall(uint64_t op, uint64_t a, uint64_t b, uint64_t 
                      : "a"((uint64_t)IC__SYS_CLIPBOARD), "r"(rbx), "r"(r10), "r"(rdx), "r"(r8), "r"(r9)
                      : "rcx", "r11", "memory");
     return (int64_t)r;
+#endif
 }
 
 /* A new entry on top of the history, of `count` representations; its id. */

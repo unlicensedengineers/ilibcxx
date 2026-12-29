@@ -109,7 +109,15 @@ typedef struct zdex_handle_info {
             ".long 0\n"         /* posix */                                \
             ".popsection\n")
 
+#ifdef ZANDEX_HOST
+/* Another system (host/README.md): the host runtime answers the calls. */
+uint64_t _syscall_impl(uint64_t number, uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t arg4, uint64_t arg5);
+#endif
+
 static inline int64_t zdex__syscall(uint64_t number, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+#ifdef ZANDEX_HOST
+    return (int64_t)_syscall_impl(number, a1, a2, a3, a4, a5);
+#else
     uint64_t r;
     register uint64_t rbx __asm__("rbx") = a1;
     register uint64_t r10 __asm__("r10") = a2;
@@ -121,6 +129,7 @@ static inline int64_t zdex__syscall(uint64_t number, uint64_t a1, uint64_t a2, u
                      : "a"(number), "r"(rbx), "r"(r10), "r"(rdx), "r"(r8), "r"(r9)
                      : "rcx", "r11", "memory");
     return (int64_t)r;
+#endif
 }
 
 static inline uint32_t zdex_handle_type(zdex_handle_t handle) {
