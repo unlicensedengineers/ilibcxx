@@ -65,7 +65,11 @@ Not there: `fork` and `exec`, AF_UNIX and IPv6 sockets, recording what plays
 manages the system itself. Such a call fails with
 `-ENOSYS` and is named once on stderr.
 
-`ZANDEX_SCALE` (0.5 to 8) overrides the scale, `ZANDEX_DATA` the settings
+On Windows what a program moves into `~/.local/share/Trash/files` goes to the
+Recycle Bin.
+
+`ZANDEX_START_DIR` is the folder a terminal's shell starts in on Windows (else
+`HOME`), `ZANDEX_SCALE` (0.5 to 8) overrides the scale, `ZANDEX_DATA` the settings
 folder, `ZANDEX_ROOT` the folder that has `System/`.
 
 ## The sources

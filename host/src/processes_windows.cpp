@@ -330,7 +330,8 @@ int native_start(const Launch& launch, const char* program, bool ours, Process* 
     }
 
     char folder[kMaxPath];
-    const char* cwd = launch.cwd ? launch.cwd : console ? getenv("HOME") : nullptr;
+    const char* cwd = launch.cwd ? launch.cwd : !console ? nullptr : getenv("ZANDEX_START_DIR") ? getenv("ZANDEX_START_DIR")
+                                                                                                 : getenv("HOME");
     wchar_t* directory = cwd && resolve_path(cwd, folder, sizeof(folder)) ? widen(folder) : nullptr;
     wchar_t* environment = make_environment(launch.envp);
     wchar_t* application = widen(program);

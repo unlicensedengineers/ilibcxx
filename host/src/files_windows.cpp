@@ -18,6 +18,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <process.h>
+#include <shellapi.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 
@@ -195,7 +196,51 @@ int path_unlink(const char* path) {
     return wide.ok && DeleteFileW(wide.text) ? 0 : windows_failure();
 }
 
+namespace {
+
+// ~/.local/share/Trash/files is where Zandex programs put what is thrown away;
+// here that is the Recycle Bin.
+bool is_trash(const char* path) {
+    char trash[kMaxPath];
+    const int n = SDL_snprintf(trash, sizeof(trash), "%s/.local/share/Trash/files/", gProfile);
+    if (n >= static_cast<int>(sizeof(trash)) || SDL_strlen(path) <= static_cast<std::size_t>(n)) {
+        return false;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (SDL_tolower(path[i] == '\\' ? '/' : path[i]) != SDL_tolower(trash[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int recycle(const char* path) {
+    wchar_t list[kMaxPath + 1] = {};    // ends with an empty name
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, list, static_cast<int>(kMaxPath)) <= 0) {
+        return -kNoEntry;
+    }
+    for (wchar_t* c = list; *c; ++c) {
+        if (*c == L'/') {
+            *c = L'\\';
+        }
+    }
+    if (GetFileAttributesW(list) == INVALID_FILE_ATTRIBUTES) {
+        return windows_failure();
+    }
+    SHFILEOPSTRUCTW operation = {};
+    operation.wFunc = FO_DELETE;
+    operation.pFrom = list;
+    // Asks before anything the bin cannot hold is gone for good.
+    operation.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT;
+    return SHFileOperationW(&operation) == 0 && !operation.fAnyOperationsAborted ? 0 : -kAccess;
+}
+
+}  // namespace
+
 int path_rename(const char* from, const char* to) {
+    if (is_trash(to)) {
+        return recycle(from);
+    }
     const Wide source(from);
     const Wide target(to);
     // Replaces a file that is there, as rename does on Zandex.
